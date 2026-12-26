@@ -1630,6 +1630,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "tokio-rustls"
+version = "0.26.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5f6d0975eaace0cf0fcadee4e4aaa5da15b5c079146f2cffb67c113be122bf37"
+dependencies = [
+ "rustls",
+ "tokio",
+]
+
+[[package]]
 name = "typenum"
 version = "1.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1939,9 +1949,11 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "if-addrs",
+ "rcgen",
  "rtc",
  "thiserror",
  "tokio",
+ "tokio-rustls",
  "webrtc",
 ]
 

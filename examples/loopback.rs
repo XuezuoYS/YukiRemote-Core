@@ -2,7 +2,6 @@
 //! 生产环境应由已认证的信令服务传递 SDP。
 use std::{net::Ipv6Addr, time::Duration};
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
     time::timeout,
 };
@@ -10,18 +9,9 @@ use yuki_remote_core::network::{Answer, NetworkConfig, Offer};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-async fn exchange(sender: &mut TcpStream, receiver: &mut TcpStream, sdp: String) -> Result<String> {
-    let mut text = String::new();
-    let mut limited = receiver.take(128 * 1024 + 1);
-    tokio::try_join!(
-        async {
-            sender.write_all(sdp.as_bytes()).await?;
-            sender.shutdown().await
-        },
-        limited.read_to_string(&mut text),
-    )?;
-    Ok(text)
-}
+#[path = "support/tcp.rs"]
+mod tcp;
+use tcp::exchange;
 
 async fn run() -> Result<()> {
     let config = NetworkConfig {

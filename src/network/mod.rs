@@ -78,6 +78,8 @@ pub struct NetworkConfig {
     /// 双栈增量协商时，给 IPv6 直连留出的优先检查时间。设为零则同时检查。
     pub ipv6HeadStart: Duration,
     pub relayOnly: bool,
+    /// 禁用端点 UDP，仅通过已验证证书的 TURN/TLS 中继。忽略 bind 和非 TLS 服务。
+    pub tcpOnly: bool,
     /// 分别限制生成本地信令和等待通道打开的时间。
     pub timeout: Duration,
 }
@@ -91,6 +93,7 @@ impl Default for NetworkConfig {
             motion: false,
             ipv6HeadStart: Duration::from_millis(50),
             relayOnly: false,
+            tcpOnly: false,
             timeout: Duration::from_secs(15),
         }
     }
@@ -188,7 +191,17 @@ pub struct SelectedPath {
     pub local: SocketAddr,
     pub remote: SocketAddr,
     pub protocol: String,
+    /// 本端到 TURN 的传输方式，与 ICE 候选的协议分开记录。
+    pub localRelay: Option<RelayTransport>,
     pub relayed: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RelayTransport {
+    Udp,
+    Tcp,
+    Tls,
+    Unknown,
 }
 
 /// 已建立的可靠有序通道。允许同时收发，接收端只有一个消费者。

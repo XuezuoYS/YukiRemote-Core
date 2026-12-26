@@ -29,12 +29,15 @@ cargo clippy --all-targets --all-features -- -D warnings
 ```sh
 cargo run --features network --example loopback
 cargo test --features network --test traversal -- --nocapture
+cargo test --features turn-tls --test traversal tls:: -- --nocapture
 cargo test --features network --test weakNetwork -- --nocapture
 ```
 
 [弱网测试](tests/weakNetwork.rs) 让两个端点通过本机 UDP 转发器通信，模拟延迟、抖动、丢包、短时中断和持续断网。测试不修改系统网络设置，也不依赖公网。
 
 [穿透测试](tests/traversal/main.rs) 在回环地址启动 STUN 和 TURN/UDP 服务，使用临时端口验证认证、分配与双向转发。[NAT 模拟](tests/traversal/nat.rs) 隐藏本机地址候选，分别在提供和不提供 TURN 的情况下验证端口受限打洞与严格过滤。配置 TURN 后，ICE 可在同一次协商中选择直连或中继。测试服务只供本机使用。
+
+[TURN/TLS 测试](tests/traversal/tls.rs) 每次生成临时 CA 和服务端证书，用真实 TCP 连接传递信令和 TLS 数据。服务端将 TLS 流拆成 TURN 消息，再交给本机 TURN 后端。测试不安装系统证书，也不修改防火墙。
 
 ## 接入流程
 
@@ -51,9 +54,25 @@ cargo test --features network --test weakNetwork -- --nocapture
 
 双栈增量协商默认给 IPv6 UDP 直连 50 毫秒的优先检查时间，最长为建连时限的四分之一。可用 `ipv6HeadStart` 调整。单栈和强制中继不等待。完整 SDP 模式由 ICE 自行排序。候选类型不足以确认双方在同一局域网。
 
+### TURN/TLS 和仅 TCP 网络
+
+启用 `turn-tls`，在 `NetworkConfig.servers` 中提供 `turns:turn.example.com:5349?transport=tcp`、用户名和短期凭据。替换为实际服务地址，证书应覆盖该域名或 IP。将签发服务端证书的 CA 放入 `turnRoots`，每项是一张 DER 证书。SDK 不自动读取系统根证书。
+
+| 配置 | 建连行为 |
+| --- | --- |
+| 默认模式，已配置 TURN/TLS | ICE 同时检查直连与中继。直连 UDP 和 TURN/UDP 都受阻时可选 TLS。若 UDP 端点初始化失败，SDK 会尝试仅 TCP 模式 |
+| `relayOnly = true` | 只使用配置的中继，可能经 UDP、TCP 或 TLS 访问 TURN |
+| `tcpOnly = true` | 只保留 `turns:` 服务，不绑定 UDP，忽略 `bind`。仅在回环地址绑定驱动所需的 TCP 监听端口。缺少可信 TLS 服务时建连失败 |
+
+受限网络建议使用增量信令，避免等失联的 UDP 服务完成全部重试。双方可各自配置网络模式。仅 TCP 模式下信令服务也必须能通过 TCP 访问。出站端口受限时需要把 TURN/TLS 部署在允许访问的端口，普通 HTTPS 代理未必支持 TURN。
+
+自动回退发生在建连阶段。已建立的路径失效后，需要通过会话层重新交换信令，不能保证原连接无缝迁移。即使通过 TLS 访问中继，移动消息也可能因底层 TCP 重传而延迟。
+
 ### 识别连接路径
 
 `selectedPath().await` 返回当前候选对。任一侧通过 TURN 时，`kind` 为 `Relay`。两端均使用本机地址候选时，回环通信记为 `Loopback`，匹配本机活动网卡前缀的其他设备记为 `Lan`。其余非中继路径统一为 `Direct`。网卡信息不可用时不推断局域网。虚拟网卡可能有相同前缀，路径判断仅用于诊断，不作为信任依据。
+
+`protocol` 表示 ICE 候选的协议，`localRelay` 表示本端到 TURN 服务器的传输方式。两端显示 `localRelay = Some(Tls)` 且 `protocol = "udp"` 时，两端均通过 TCP 上的 TLS 访问中继，中继端口间仍使用 UDP。仅对端使用中继时，本端的 `localRelay` 为空。
 
 ### 输入和重连
 

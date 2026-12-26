@@ -1,6 +1,8 @@
 #![cfg(feature = "network")]
 //! 仅绑定回环。使用 rtc-turn 处理真实 TURN 报文，每个分配拥有独立的 UDP 中继端口。
 mod nat;
+#[cfg(feature = "turn-tls")]
+mod tls;
 use rtc::{
     shared::{TransportContext, TransportProtocol},
     stun::integrity::MessageIntegrity,
@@ -150,6 +152,10 @@ async fn relayRoundTrip(addr: SocketAddr) {
     for peer in [&a, &b] {
         let path = peer.selectedPath().await.unwrap().unwrap();
         assert!(path.relayed);
+        assert_eq!(
+            path.localRelay,
+            Some(yuki_remote_core::network::RelayTransport::Udp)
+        );
         assert_eq!(path.kind, yuki_remote_core::network::PathKind::Relay);
     }
     a.send(b"request").await.unwrap();

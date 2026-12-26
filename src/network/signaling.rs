@@ -7,6 +7,7 @@ use webrtc::peer_connection::{PeerConnection, RTCIceCandidate, RTCIceCandidateIn
 const LIMIT: usize = 128;
 pub(super) type IceFeed = (IceEvents, mpsc::Receiver<String>);
 
+#[derive(Clone)]
 pub(super) struct IceEvents {
     local: mpsc::Sender<Result<Option<String>>>,
 }

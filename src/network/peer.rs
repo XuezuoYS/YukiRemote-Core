@@ -10,8 +10,9 @@ use webrtc::{
     peer_connection::{
         PeerConnection, PeerConnectionBuilder, PeerConnectionEventHandler, RTCConfigurationBuilder,
         RTCIceCandidate, RTCIceCandidateType, RTCIceGatheringState, RTCIceServer,
-        RTCIceTransportPolicy, RTCPeerConnectionIceEvent, RTCPeerConnectionState,
-        RTCSessionDescription, RTCStatsReportEntry, SettingEngineBuilder, StatsSelector,
+        RTCIceServerTransportProtocol, RTCIceTransportPolicy, RTCPeerConnectionIceEvent,
+        RTCPeerConnectionState, RTCSessionDescription, RTCStatsReportEntry, SettingEngineBuilder,
+        StatsSelector,
     },
 };
 
@@ -93,18 +94,58 @@ pub(super) struct Peer {
 
 impl Peer {
     pub async fn new(config: NetworkConfig, trickle: Option<IceFeed>) -> Result<Self> {
-        if config.bind.is_empty() || config.timeout.is_zero() {
+        if config.timeout.is_zero() {
+            return Err(NetworkError::InvalidConfig);
+        }
+        let (events, remote) = trickle.unzip();
+        let tlsAvailable = config
+            .servers
+            .iter()
+            .flat_map(|s| &s.urls)
+            .any(|url| url.starts_with("turns:"));
+        // UDP 无法绑定时上游驱动不能启动 ICE。只在已配置 TLS 时重建为纯 TCP 端点。
+        let mut peer = if config.tcpOnly || (tlsAvailable && config.bind.is_empty()) {
+            Self::build(config, events, true).await?
+        } else if tlsAvailable {
+            match Self::build(config.clone(), events.clone(), false).await {
+                Err(NetworkError::Transport(_)) => Self::build(config, events, true).await?,
+                result => result?,
+            }
+        } else {
+            Self::build(config, events, false).await?
+        };
+        peer.remote = remote;
+        Ok(peer)
+    }
+
+    async fn build(
+        config: NetworkConfig,
+        trickle: Option<IceEvents>,
+        tcpOnly: bool,
+    ) -> Result<Self> {
+        if !tcpOnly && config.bind.is_empty() {
             return Err(NetworkError::InvalidConfig);
         }
         let mut servers = Vec::new();
         let mut hasTurn = false;
-        for server in config.servers {
+        let relayOnly = config.relayOnly || tcpOnly;
+        for mut server in config.servers {
             if server.urls.is_empty() {
                 return Err(NetworkError::InvalidConfig);
             }
+            if tcpOnly {
+                server.urls.retain(|url| url.starts_with("turns:"));
+                if server.urls.is_empty() {
+                    continue;
+                }
+            }
             for url in &server.urls {
                 let tls = url.starts_with("turns:");
-                if tls && (!cfg!(feature = "turn-tls") || config.turnRoots.is_empty()) {
+                if tls
+                    && (!cfg!(feature = "turn-tls")
+                        || config.turnRoots.is_empty()
+                        || (url.contains('?') && !url.ends_with("?transport=tcp")))
+                {
                     return Err(NetworkError::InvalidConfig);
                 }
                 hasTurn |= tls || url.starts_with("turn:");
@@ -117,10 +158,10 @@ impl Peer {
             entry.urls().map_err(|_| NetworkError::InvalidConfig)?;
             servers.push(entry);
         }
-        if config.relayOnly && !hasTurn {
+        if relayOnly && !hasTurn {
             return Err(NetworkError::InvalidConfig);
         }
-        let policy = if config.relayOnly {
+        let policy = if relayOnly {
             RTCIceTransportPolicy::Relay
         } else {
             RTCIceTransportPolicy::All
@@ -133,7 +174,6 @@ impl Peer {
         let (ready, gathered) = watch::channel(false);
         let (shutdown, closed) = watch::channel(false);
         let (sender, incoming) = mpsc::channel(if config.motion { 2 } else { 1 });
-        let (trickle, remote) = trickle.unzip();
         let events = Events {
             trickle,
             gathered: ready,
@@ -147,7 +187,7 @@ impl Peer {
         } else {
             withRoots(engine, config.turnRoots)?
         };
-        let headStart = if !config.relayOnly
+        let headStart = if !relayOnly
             && config.bind.iter().any(|a| a.is_ipv6())
             && config.bind.iter().any(|a| a.is_ipv4())
         {
@@ -155,18 +195,22 @@ impl Peer {
         } else {
             Duration::ZERO
         };
-        let pc = PeerConnectionBuilder::new()
+        let builder = PeerConnectionBuilder::new()
             .with_setting_engine(engine.build())
             .with_configuration(rtc)
             .with_handler(Arc::new(events))
-            .with_udp_addrs(config.bind)
-            .with_data_channel_send_buffer_limit(256 * 1024)
-            .build()
-            .await?;
+            .with_data_channel_send_buffer_limit(256 * 1024);
+        // 上游驱动至少需要一个绑定套接字。TURN 客户端自行建立出站 TCP 连接。
+        let builder = if tcpOnly {
+            builder.with_tcp_addrs(vec![([127, 0, 0, 1], 0).into()])
+        } else {
+            builder.with_udp_addrs(config.bind)
+        };
+        let pc = builder.build().await?;
         Ok(Self {
             motion: config.motion,
             headStart,
-            remote,
+            remote: None,
             pc: Arc::new(pc),
             limit: config.timeout,
             gathered,
@@ -320,8 +364,17 @@ impl Peer {
             local.typ == RTCIceCandidateType::Host && remote.typ == RTCIceCandidateType::Host;
         let (localAddr, remoteAddr) = (address(local)?, address(remote)?);
         let kind = super::PathKind::detect(localAddr.ip(), remoteAddr.ip(), hosts, relayed).await;
+        use super::RelayTransport;
+        let localRelay =
+            (local.typ == RTCIceCandidateType::Relay).then_some(match local.relay_protocol {
+                RTCIceServerTransportProtocol::Udp => RelayTransport::Udp,
+                RTCIceServerTransportProtocol::Tcp => RelayTransport::Tcp,
+                RTCIceServerTransportProtocol::Tls => RelayTransport::Tls,
+                _ => RelayTransport::Unknown,
+            });
         Ok(Some(SelectedPath {
             kind,
+            localRelay,
             local: localAddr,
             remote: remoteAddr,
             protocol: local.protocol.to_string(),

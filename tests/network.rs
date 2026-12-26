@@ -348,3 +348,40 @@ async fn heartbeatExtendsLeaseButOtherTrafficDoesNot() {
     assert!(!guard.heartbeat(6));
     tokio::try_join!(a.close(), b.close()).unwrap();
 }
+
+#[tokio::test]
+async fn tcpOnlyNeverDowngradesToPlainTurn() {
+    let mut config = NetworkConfig {
+        tcpOnly: true,
+        servers: vec![IceServer {
+            urls: vec![
+                "turn:127.0.0.1:3478?transport=tcp".into(),
+                "turn:127.0.0.1:3478?transport=udp".into(),
+            ],
+            username: "test".into(),
+            credential: "test".into(),
+        }],
+        ..Default::default()
+    };
+    assert!(matches!(
+        config.clone().offer().await,
+        Err(NetworkError::InvalidConfig)
+    ));
+    config.servers[0]
+        .urls
+        .push("turns:127.0.0.1:5349?transport=tcp".into());
+    assert!(matches!(
+        config.clone().offer().await,
+        Err(NetworkError::InvalidConfig)
+    ));
+    config.turnRoots.push(vec![0]);
+    assert!(matches!(
+        config.clone().offer().await,
+        Err(NetworkError::InvalidConfig)
+    ));
+    config.servers[0].urls = vec!["turns:127.0.0.1:5349?transport=udp".into()];
+    assert!(matches!(
+        config.offer().await,
+        Err(NetworkError::InvalidConfig)
+    ));
+}
