@@ -1,0 +1,26 @@
+[package]
+name = "yuki-remote-core"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "Modular remote session SDK for YukiRemote"
+
+[features]
+default = []
+media = []
+network = ["dep:async-trait", "dep:thiserror", "dep:tokio", "dep:webrtc"]
+turn-tls = ["network", "webrtc/turn-tls"]
+
+[dependencies]
+async-trait = { version = "0.1", optional = true }
+thiserror = { version = "2", optional = true }
+tokio = { version = "1", features = ["macros", "rt", "sync", "time", "net", "io-util"], optional = true }
+webrtc = { version = "0.21.5", optional = true }
+
+[lints.rust]
+unsafe_code = "forbid"
+non_snake_case = "allow"
+
+[[example]]
+name = "loopback"
+required-features = ["network"]
