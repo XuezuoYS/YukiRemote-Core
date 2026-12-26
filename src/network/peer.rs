@@ -1,12 +1,17 @@
-use super::{Connection, LABEL, NetworkConfig, NetworkError, Result, SelectedPath, checkSdp};
+use super::{
+    Connection, LABEL, Lane, MOTION, NetworkConfig, NetworkError, PathStats, Result, SelectedPath,
+    checkSdp,
+    signaling::{IceEvents, IceFeed},
+};
 use std::{sync::Arc, time::Duration};
 use tokio::sync::{mpsc, watch};
 use webrtc::{
-    data_channel::{DataChannel, DataChannelEvent},
+    data_channel::{DataChannel, DataChannelEvent, RTCDataChannelInit},
     peer_connection::{
         PeerConnection, PeerConnectionBuilder, PeerConnectionEventHandler, RTCConfigurationBuilder,
         RTCIceCandidate, RTCIceCandidateType, RTCIceGatheringState, RTCIceServer,
-        RTCIceTransportPolicy, RTCPeerConnectionState, RTCSessionDescription, SettingEngineBuilder,
+        RTCIceTransportPolicy, RTCPeerConnectionIceEvent, RTCPeerConnectionState,
+        RTCSessionDescription, RTCStatsReportEntry, SettingEngineBuilder, StatsSelector,
     },
 };
 
@@ -36,6 +41,7 @@ fn withRoots(engine: SettingEngineBuilder, roots: Vec<Vec<u8>>) -> Result<Settin
 
 // 回调运行在 WebRTC 驱动中，只发通知，避免阻塞网络收发。
 struct Events {
+    trickle: Option<IceEvents>,
     gathered: watch::Sender<bool>,
     closed: watch::Sender<bool>,
     incoming: mpsc::Sender<Channel>,
@@ -43,9 +49,18 @@ struct Events {
 
 #[async_trait::async_trait]
 impl PeerConnectionEventHandler for Events {
+    async fn on_ice_candidate(&self, event: RTCPeerConnectionIceEvent) {
+        if let Some(ice) = &self.trickle {
+            ice.candidate(event.candidate);
+        }
+    }
+
     async fn on_ice_gathering_state_change(&self, state: RTCIceGatheringState) {
         if state == RTCIceGatheringState::Complete {
             self.gathered.send_replace(true);
+            if let Some(ice) = &self.trickle {
+                ice.complete();
+            }
         }
     }
 
@@ -65,6 +80,9 @@ impl PeerConnectionEventHandler for Events {
 }
 
 pub(super) struct Peer {
+    motion: bool,
+    headStart: Duration,
+    remote: Option<mpsc::Receiver<String>>,
     pub pc: Arc<dyn PeerConnection>,
     pub limit: Duration,
     gathered: watch::Receiver<bool>,
@@ -74,7 +92,7 @@ pub(super) struct Peer {
 }
 
 impl Peer {
-    pub async fn new(config: NetworkConfig) -> Result<Self> {
+    pub async fn new(config: NetworkConfig, trickle: Option<IceFeed>) -> Result<Self> {
         if config.bind.is_empty() || config.timeout.is_zero() {
             return Err(NetworkError::InvalidConfig);
         }
@@ -114,8 +132,10 @@ impl Peer {
 
         let (ready, gathered) = watch::channel(false);
         let (shutdown, closed) = watch::channel(false);
-        let (sender, incoming) = mpsc::channel(1);
+        let (sender, incoming) = mpsc::channel(if config.motion { 2 } else { 1 });
+        let (trickle, remote) = trickle.unzip();
         let events = Events {
+            trickle,
             gathered: ready,
             closed: shutdown.clone(),
             incoming: sender,
@@ -127,6 +147,14 @@ impl Peer {
         } else {
             withRoots(engine, config.turnRoots)?
         };
+        let headStart = if !config.relayOnly
+            && config.bind.iter().any(|a| a.is_ipv6())
+            && config.bind.iter().any(|a| a.is_ipv4())
+        {
+            config.ipv6HeadStart.min(config.timeout / 4)
+        } else {
+            Duration::ZERO
+        };
         let pc = PeerConnectionBuilder::new()
             .with_setting_engine(engine.build())
             .with_configuration(rtc)
@@ -136,6 +164,9 @@ impl Peer {
             .build()
             .await?;
         Ok(Self {
+            motion: config.motion,
+            headStart,
+            remote,
             pc: Arc::new(pc),
             limit: config.timeout,
             gathered,
@@ -145,7 +176,14 @@ impl Peer {
         })
     }
 
-    pub async fn gather(&mut self, description: RTCSessionDescription) -> Result<String> {
+    pub async fn localSdp(&mut self, description: RTCSessionDescription) -> Result<String> {
+        if self.remote.is_some() {
+            // 增量模式只发创建时的 SDP，候选由回调单独投递。
+            checkSdp(&description.sdp)?;
+            let sdp = description.sdp.clone();
+            self.pc.set_local_description(description).await?;
+            return Ok(sdp);
+        }
         self.pc.set_local_description(description).await?;
         self.gathered
             .wait_for(|done| *done)
@@ -164,33 +202,97 @@ impl Peer {
         Ok(sdp)
     }
 
-    pub async fn open(mut self, local: Option<Channel>) -> Result<Connection> {
+    pub async fn createChannels(&self) -> Result<Vec<Channel>> {
+        let mut channels = vec![self.pc.create_data_channel(LABEL, None).await?];
+        if self.motion {
+            let init = RTCDataChannelInit {
+                ordered: false,
+                max_retransmits: Some(0),
+                ..Default::default()
+            };
+            channels.push(self.pc.create_data_channel(MOTION, Some(init)).await?);
+        }
+        Ok(channels)
+    }
+
+    async fn lanes(&mut self, local: Option<Vec<Channel>>) -> Result<(Lane, Option<Lane>)> {
+        let mut control = None;
+        let mut motion = None;
+        let mut local = local.map(Vec::into_iter);
+        for _ in 0..if self.motion { 2 } else { 1 } {
+            let channel = match &mut local {
+                Some(channels) => channels.next(),
+                None => self.incoming.recv().await,
+            }
+            .ok_or(NetworkError::Disconnected)?;
+            if !matches!(channel.poll().await, Some(DataChannelEvent::OnOpen)) {
+                return Err(NetworkError::Disconnected);
+            }
+            let (slot, ordered, retries) = match channel.label().await?.as_str() {
+                LABEL => (&mut control, true, None),
+                MOTION if self.motion => (&mut motion, false, Some(0)),
+                _ => return Err(NetworkError::Protocol),
+            };
+            if slot.is_some()
+                || channel.ordered().await? != ordered
+                || channel.max_retransmits().await? != retries
+                || channel.max_packet_life_time().await?.is_some()
+            {
+                return Err(NetworkError::Protocol);
+            }
+            *slot = Some(Lane {
+                channel,
+                reader: Default::default(),
+            });
+        }
+        self.incoming.close();
+        if !self.incoming.is_empty() {
+            return Err(NetworkError::Protocol);
+        }
+        Ok((control.ok_or(NetworkError::Protocol)?, motion))
+    }
+
+    pub async fn open(mut self, local: Option<Vec<Channel>>) -> Result<Connection> {
         let mut closed = self.closed.clone();
-        let channel = tokio::select! {
+        let pc = self.pc.clone();
+        let remote = self.remote.take();
+        let headStart = self.headStart;
+        let (control, motion) = tokio::select! {
             biased;
             _ = closed.wait_for(|value| *value) => return Err(NetworkError::Disconnected),
-            result = async {
-                let channel = match local {
-                    Some(channel) => channel,
-                    None => self.incoming.recv().await.ok_or(NetworkError::Disconnected)?,
-                };
-                self.incoming.close();
-                if !matches!(channel.poll().await, Some(DataChannelEvent::OnOpen)) {
-                    return Err(NetworkError::Disconnected);
-                }
-                if channel.label().await? != LABEL || !channel.ordered().await?
-                    || channel.max_retransmits().await?.is_some()
-                    || channel.max_packet_life_time().await?.is_some() {
-                    return Err(NetworkError::Protocol);
-                }
-                Ok(channel)
-            } => result?,
+            result = self.lanes(local) => result?,
+            error = super::signaling::applyCandidates(pc, remote, headStart) => return Err(error),
         };
         Ok(Connection {
             peer: self,
-            channel,
-            reader: Default::default(),
+            control,
+            motion,
         })
+    }
+
+    pub async fn stats(&self) -> Result<Option<PathStats>> {
+        let report = self
+            .pc
+            .get_stats(std::time::Instant::now(), StatsSelector::None)
+            .await;
+        let Some(transport) = report.transport() else {
+            return Ok(None);
+        };
+        let Some(RTCStatsReportEntry::IceCandidatePair(pair)) =
+            report.get(&transport.selected_candidate_pair_id)
+        else {
+            return Ok(None);
+        };
+        Ok(Some(PathStats {
+            roundTrip: Duration::try_from_secs_f64(pair.current_round_trip_time)
+                .ok()
+                .filter(|t| !t.is_zero()),
+            packetsSent: pair.packets_sent,
+            packetsReceived: pair.packets_received,
+            bytesSent: pair.bytes_sent,
+            bytesReceived: pair.bytes_received,
+            discardedOnSend: pair.packets_discarded_on_send,
+        }))
     }
 
     pub async fn untilClosed<T>(&self, operation: impl Future<Output = Result<T>>) -> Result<T> {

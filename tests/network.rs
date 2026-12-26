@@ -139,3 +139,126 @@ async fn freshConnectionAfterPeerCloses() {
     .await
     .unwrap();
 }
+
+#[tokio::test]
+async fn trickleAndMotion() {
+    timeout(Duration::from_secs(8), async {
+        let config = NetworkConfig {
+            motion: true,
+            ..loopback(std::net::Ipv6Addr::LOCALHOST.into())
+        };
+        let (caller, offer, mut local) = config.clone().offerTrickle().await.unwrap();
+        assert!(!offer.0.contains("a=candidate:"));
+        let (callee, answer, mut remote) = config.answerTrickle(offer).await.unwrap();
+        assert!(!answer.0.contains("a=candidate:"));
+        assert!(matches!(
+            local.addRemote("candidate:bad\r\n".into()),
+            Err(NetworkError::InvalidCandidate)
+        ));
+        // 模拟应答到达前收到远端候选。
+        local
+            .addRemote(remote.nextLocal().await.unwrap().unwrap())
+            .unwrap();
+        assert!(remote.nextLocal().await.unwrap().is_none());
+        let exchange = async {
+            remote.addRemote(local.nextLocal().await?.unwrap())?;
+            assert!(local.nextLocal().await?.is_none());
+            Ok::<_, NetworkError>(())
+        };
+        let (a, b, ()) =
+            tokio::try_join!(caller.connect(answer), callee.connect(), exchange).unwrap();
+        assert!(a.trySendMotion(b"position").await.unwrap());
+        a.send(b"key").await.unwrap();
+        assert_eq!(b.receive().await.unwrap(), b"key");
+        assert_eq!(b.receiveMotion().await.unwrap(), b"position");
+        assert!(b.trySendMotion(b"feedback").await.unwrap());
+        assert_eq!(a.receiveMotion().await.unwrap(), b"feedback");
+        let stats = a.stats().await.unwrap().unwrap();
+        assert!(stats.bytesSent > 0 && stats.bytesReceived > 0);
+        tokio::try_join!(a.close(), b.close()).unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+async fn forwardCandidates(from: &mut Trickle, to: &mut Trickle, blockV6: bool) {
+    let mut lines = Vec::new();
+    while let Some(line) = from.nextLocal().await.unwrap() {
+        lines.push(line);
+    }
+    assert_eq!(lines.len(), 2);
+    lines.sort_by_key(|line| line.contains(" ::1 "));
+    for line in lines {
+        if !blockV6 || !line.contains(" ::1 ") {
+            to.addRemote(line).unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+async fn prefersIpv6AndFallsBackToIpv4() {
+    timeout(Duration::from_secs(10), async {
+        for blockV6 in [false, true] {
+            let cfg = NetworkConfig {
+                bind: vec!["127.0.0.1:0".parse().unwrap(), "[::1]:0".parse().unwrap()],
+                ..Default::default()
+            };
+            let (caller, offer, mut left) = cfg.clone().offerTrickle().await.unwrap();
+            let (callee, answer, mut right) = cfg.answerTrickle(offer).await.unwrap();
+            forwardCandidates(&mut left, &mut right, blockV6).await;
+            forwardCandidates(&mut right, &mut left, blockV6).await;
+            let (a, b) = tokio::try_join!(caller.connect(answer), callee.connect()).unwrap();
+            let path = a.selectedPath().await.unwrap().unwrap();
+            assert_eq!(path.local.is_ipv4(), blockV6);
+            assert_eq!(path.remote.is_ipv4(), blockV6);
+            a.send(b"connected").await.unwrap();
+            assert_eq!(b.receive().await.unwrap(), b"connected");
+            tokio::try_join!(a.close(), b.close()).unwrap();
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn boundedReconnectAndRevocation() {
+    let policy = ReconnectPolicy {
+        initialDelay: Duration::from_millis(1),
+        ..Default::default()
+    };
+    let mut calls = 0;
+    let result = policy
+        .connect(|_| {
+            calls += 1;
+            async { Err(NetworkError::Disconnected) }
+        })
+        .await;
+    assert!(matches!(result, Err(NetworkError::Disconnected)));
+    assert_eq!(calls, policy.attempts);
+    let result = policy
+        .connect(|i| async move {
+            assert_eq!(i, 1);
+            Err(NetworkError::AccessDenied)
+        })
+        .await;
+    assert!(matches!(result, Err(NetworkError::AccessDenied)));
+    let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+    let client = policy
+        .connect(|i| {
+            let tx = tx.clone();
+            async move {
+                if i == 1 {
+                    return Err(NetworkError::Timeout("signaling"));
+                }
+                let (client, host) = pair(loopback([127, 0, 0, 1].into())).await;
+                tx.send(host).await.unwrap();
+                Ok(client)
+            }
+        })
+        .await
+        .unwrap();
+    let host = rx.recv().await.unwrap();
+    client.send(b"fresh").await.unwrap();
+    assert_eq!(host.receive().await.unwrap(), b"fresh");
+    tokio::try_join!(client.close(), host.close()).unwrap();
+}

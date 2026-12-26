@@ -2,7 +2,11 @@
 //! 此层只传输二进制消息，调用方仍须验证设备身份并检查会话权限。
 
 mod peer;
+mod reconnect;
+mod signaling;
 use peer::Peer;
+pub use reconnect::ReconnectPolicy;
+pub use signaling::Trickle;
 use std::{net::SocketAddr, sync::Arc, time::Duration};
 use tokio::time::timeout;
 use webrtc::{
@@ -11,18 +15,25 @@ use webrtc::{
 };
 
 const LABEL: &str = "yuki.control.v1";
+const MOTION: &str = "yuki.motion.v1";
 const MAX_SDP: usize = 128 * 1024;
 /// 每条控制消息的最大字节数。视频帧应走媒体轨道。
 pub const MAX_MESSAGE: usize = 16 * 1024;
 
 #[derive(Debug, thiserror::Error)]
 pub enum NetworkError {
+    #[error("target device changed or authorization denied")]
+    AccessDenied,
     #[error("invalid ICE configuration")]
     InvalidConfig,
     #[error("no usable local ICE candidates")]
     NoCandidates,
     #[error("invalid or oversized session description")]
     InvalidDescription,
+    #[error("invalid ICE candidate or too many candidates")]
+    InvalidCandidate,
+    #[error("motion channel not enabled")]
+    MotionDisabled,
     #[error("unexpected data channel or message type")]
     Protocol,
     #[error("control message must contain 1 to {MAX_MESSAGE} bytes")]
@@ -58,6 +69,10 @@ pub struct NetworkConfig {
     pub servers: Vec<IceServer>,
     /// TURN/TLS 信任的 CA 证书，每项为一张 DER 证书。使用 turns: 时必须提供。
     pub turnRoots: Vec<Vec<u8>>,
+    /// 双方在会话层协商后同时启用无序零重传通道。
+    pub motion: bool,
+    /// 双栈增量协商时，给 IPv6 直连留出的优先检查时间。设为零则同时检查。
+    pub ipv6HeadStart: Duration,
     pub relayOnly: bool,
     /// 分别限制生成本地信令和等待通道打开的时间。
     pub timeout: Duration,
@@ -69,6 +84,8 @@ impl Default for NetworkConfig {
             bind: vec!["[::]:0".parse().unwrap(), "0.0.0.0:0".parse().unwrap()],
             servers: vec![],
             turnRoots: vec![],
+            motion: false,
+            ipv6HeadStart: Duration::from_millis(50),
             relayOnly: false,
             timeout: Duration::from_secs(15),
         }
@@ -81,13 +98,17 @@ pub struct Answer(pub String);
 
 impl NetworkConfig {
     pub async fn offer(self) -> Result<(PendingOffer, Offer)> {
+        self.startOffer(None).await
+    }
+
+    async fn startOffer(self, events: Option<signaling::IceFeed>) -> Result<(PendingOffer, Offer)> {
         let limit = self.timeout;
         timeout(limit, async {
-            let mut peer = Peer::new(self).await?;
-            let channel = peer.pc.create_data_channel(LABEL, None).await?;
+            let mut peer = Peer::new(self, events).await?;
+            let channels = peer.createChannels().await?;
             let offer = peer.pc.create_offer(None).await?;
-            let sdp = peer.gather(offer).await?;
-            Ok((PendingOffer { peer, channel }, Offer(sdp)))
+            let sdp = peer.localSdp(offer).await?;
+            Ok((PendingOffer { peer, channels }, Offer(sdp)))
         })
         .await
         .map_err(|_| NetworkError::Timeout("offer"))?
@@ -95,15 +116,23 @@ impl NetworkConfig {
 
     /// 先把返回的 Answer 交给对端，再等待 PendingAnswer::connect。
     pub async fn answer(self, offer: Offer) -> Result<(PendingAnswer, Answer)> {
+        self.startAnswer(offer, None).await
+    }
+
+    async fn startAnswer(
+        self,
+        offer: Offer,
+        events: Option<signaling::IceFeed>,
+    ) -> Result<(PendingAnswer, Answer)> {
         checkSdp(&offer.0)?;
         let limit = self.timeout;
         timeout(limit, async {
-            let mut peer = Peer::new(self).await?;
+            let mut peer = Peer::new(self, events).await?;
             let remote = RTCSessionDescription::offer(offer.0)
                 .map_err(|_| NetworkError::InvalidDescription)?;
             peer.pc.set_remote_description(remote).await?;
             let answer = peer.pc.create_answer(None).await?;
-            let sdp = peer.gather(answer).await?;
+            let sdp = peer.localSdp(answer).await?;
             Ok((PendingAnswer(peer), Answer(sdp)))
         })
         .await
@@ -121,7 +150,7 @@ fn checkSdp(sdp: &str) -> Result<()> {
 /// 仅可应用一次远端应答。
 pub struct PendingOffer {
     peer: Peer,
-    channel: Arc<dyn DataChannel>,
+    channels: Vec<Arc<dyn DataChannel>>,
 }
 
 impl PendingOffer {
@@ -131,7 +160,7 @@ impl PendingOffer {
             let remote = RTCSessionDescription::answer(answer.0)
                 .map_err(|_| NetworkError::InvalidDescription)?;
             self.peer.pc.set_remote_description(remote).await?;
-            self.peer.open(Some(self.channel)).await
+            self.peer.open(Some(self.channels)).await
         })
         .await
         .map_err(|_| NetworkError::Timeout("connect"))?
@@ -160,8 +189,24 @@ pub struct SelectedPath {
 /// 已建立的可靠有序通道。允许同时收发，接收端只有一个消费者。
 pub struct Connection {
     peer: Peer,
+    control: Lane,
+    motion: Option<Lane>,
+}
+
+struct Lane {
     channel: Arc<dyn DataChannel>,
     reader: tokio::sync::Mutex<()>,
+}
+
+/// 选中的 ICE 候选对的累计统计。切换路径后重新计数。
+#[derive(Debug)]
+pub struct PathStats {
+    pub roundTrip: Option<Duration>,
+    pub packetsSent: u64,
+    pub packetsReceived: u64,
+    pub bytesSent: u64,
+    pub bytesReceived: u64,
+    pub discardedOnSend: u32,
 }
 
 impl Connection {
@@ -174,7 +219,7 @@ impl Connection {
         checkSize(data)?;
         self.peer
             .untilClosed(async {
-                self.channel.send(data.into()).await?;
+                self.control.channel.send(data.into()).await?;
                 Ok(())
             })
             .await
@@ -182,11 +227,40 @@ impl Connection {
 
     /// 空闲时等待下一条消息。断线或对端关闭时返回错误。
     pub async fn receive(&self) -> Result<Vec<u8>> {
+        self.read(&self.control).await
+    }
+
+    pub async fn stats(&self) -> Result<Option<PathStats>> {
+        self.peer.untilClosed(self.peer.stats()).await
+    }
+
+    /// 只发送可被下一条覆盖的位置或累计位移。队列已满时返回 false，不重试过期数据。
+    pub async fn trySendMotion(&self, data: &[u8]) -> Result<bool> {
+        checkSize(data)?;
+        let lane = self.motion.as_ref().ok_or(NetworkError::MotionDisabled)?;
         self.peer
             .untilClosed(async {
-                let _reader = self.reader.lock().await;
+                match lane.channel.try_send(data.into()).await {
+                    Ok(()) => Ok(true),
+                    Err(webrtc::error::Error::ErrSendBufferFull) => Ok(false),
+                    Err(e) => Err(e.into()),
+                }
+            })
+            .await
+    }
+
+    /// 消息可能丢失或乱序。上层按触点代次和序号过滤旧位置。
+    pub async fn receiveMotion(&self) -> Result<Vec<u8>> {
+        self.read(self.motion.as_ref().ok_or(NetworkError::MotionDisabled)?)
+            .await
+    }
+
+    async fn read(&self, lane: &Lane) -> Result<Vec<u8>> {
+        self.peer
+            .untilClosed(async {
+                let _reader = lane.reader.lock().await;
                 loop {
-                    match self.channel.poll().await {
+                    match lane.channel.poll().await {
                         Some(DataChannelEvent::OnMessage(message)) => {
                             if message.is_string {
                                 return Err(NetworkError::Protocol);
