@@ -86,7 +86,7 @@ pub(super) struct Peer {
     pub pc: Arc<dyn PeerConnection>,
     pub limit: Duration,
     gathered: watch::Receiver<bool>,
-    closed: watch::Receiver<bool>,
+    pub(super) closed: watch::Receiver<bool>,
     incoming: mpsc::Receiver<Channel>,
     shutdown: watch::Sender<bool>,
 }
@@ -314,12 +314,18 @@ impl Peer {
         };
         let local = pair.local();
         let remote = pair.remote();
+        let relayed =
+            local.typ == RTCIceCandidateType::Relay || remote.typ == RTCIceCandidateType::Relay;
+        let hosts =
+            local.typ == RTCIceCandidateType::Host && remote.typ == RTCIceCandidateType::Host;
+        let (localAddr, remoteAddr) = (address(local)?, address(remote)?);
+        let kind = super::PathKind::detect(localAddr.ip(), remoteAddr.ip(), hosts, relayed).await;
         Ok(Some(SelectedPath {
-            local: address(local)?,
-            remote: address(remote)?,
+            kind,
+            local: localAddr,
+            remote: remoteAddr,
             protocol: local.protocol.to_string(),
-            relayed: local.typ == RTCIceCandidateType::Relay
-                || remote.typ == RTCIceCandidateType::Relay,
+            relayed,
         }))
     }
 
@@ -336,6 +342,7 @@ impl Peer {
 
 impl Drop for Peer {
     fn drop(&mut self) {
+        self.markClosed();
         // 取消握手或超时时也要结束底层驱动。
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             let pc = self.pc.clone();

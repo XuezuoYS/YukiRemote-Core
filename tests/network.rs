@@ -25,6 +25,7 @@ async fn roundTrip(ip: IpAddr) {
     assert_eq!(path.remote.ip(), ip);
     assert!(path.protocol.eq_ignore_ascii_case("udp"));
     assert!(!path.relayed);
+    assert_eq!(path.kind, PathKind::Loopback);
     assert_eq!(path.remote, b.selectedPath().await.unwrap().unwrap().local);
     assert!(matches!(a.send(&[]).await, Err(NetworkError::InvalidSize)));
     assert!(matches!(
@@ -261,4 +262,89 @@ async fn boundedReconnectAndRevocation() {
     client.send(b"fresh").await.unwrap();
     assert_eq!(host.receive().await.unwrap(), b"fresh");
     tokio::try_join!(client.close(), host.close()).unwrap();
+}
+
+#[tokio::test]
+async fn inputRequiresPermissionAndReleasesExactlyOnce() {
+    use std::sync::{Arc, Mutex};
+    use yuki_remote_core::session::{
+        Capability::{Input, Video},
+        SessionAccess,
+    };
+    let (a, b) = pair(loopback([127, 0, 0, 1].into())).await;
+    let video = SessionAccess::negotiate(&[Video], &[Video], &[Video]).unwrap();
+    let access = SessionAccess::negotiate(&[Input], &[Input], &[Input]).unwrap();
+    let limit = Duration::from_secs(3);
+    assert!(matches!(
+        b.guardInput(&video, limit, || {}),
+        Err(NetworkError::AccessDenied)
+    ));
+    assert!(matches!(
+        b.guardInput(&access, Duration::ZERO, || {}),
+        Err(NetworkError::InvalidConfig)
+    ));
+    let events = Arc::new(Mutex::new(vec![]));
+    let release = events.clone();
+    let guard = b
+        .guardInput(&access, limit, move || {
+            release.lock().unwrap().push("release")
+        })
+        .unwrap();
+    assert!(guard.apply(3, || events.lock().unwrap().push("key")));
+    assert!(!guard.apply(2, || panic!("stale input")));
+    assert!(guard.heartbeat(4));
+    assert!(!guard.heartbeat(4));
+    assert!(guard.applyMotion(|| events.lock().unwrap().push("motion")));
+    guard.stop();
+    assert!(!guard.apply(5, || panic!("revoked")));
+    drop(guard);
+    assert_eq!(*events.lock().unwrap(), vec!["key", "motion", "release"]);
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let _guard = b
+        .guardInput(&access, limit, move || {
+            let _ = tx.send(());
+        })
+        .unwrap();
+    b.close().await.unwrap();
+    timeout(Duration::from_secs(1), rx).await.unwrap().unwrap();
+    a.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn heartbeatExtendsLeaseButOtherTrafficDoesNot() {
+    use yuki_remote_core::session::{Capability::Input, SessionAccess};
+    let (a, b) = pair(loopback([127, 0, 0, 1].into())).await;
+    let access = SessionAccess::negotiate(&[Input], &[Input], &[Input]).unwrap();
+    let (tx, mut rx) = tokio::sync::oneshot::channel();
+    let limit = Duration::from_millis(400);
+    let guard = b
+        .guardInput(&access, limit, move || {
+            let _ = tx.send(());
+        })
+        .unwrap();
+    assert!(guard.apply(0, || {}));
+    for seq in 1u8..=5 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        a.send(&[seq]).await.unwrap();
+        let pulse = b.receive().await.unwrap();
+        assert!(guard.heartbeat(u64::from(pulse[0])));
+    }
+    // 持续移动、重复心跳、非输入控制消息都不能掩盖可靠输入心跳中断。
+    timeout(Duration::from_secs(1), async {
+        loop {
+            tokio::select! {
+                result=&mut rx=>{result.unwrap();break;}
+                _=tokio::time::sleep(Duration::from_millis(40))=>{
+                    a.send(b"other").await.unwrap();
+                    assert_eq!(b.receive().await.unwrap(),b"other");
+                    assert!(!guard.heartbeat(5));
+                    guard.applyMotion(||{});
+                }
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert!(!guard.heartbeat(6));
+    tokio::try_join!(a.close(), b.close()).unwrap();
 }

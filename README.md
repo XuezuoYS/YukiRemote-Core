@@ -28,10 +28,13 @@ cargo clippy --all-targets --all-features -- -D warnings
 
 ```sh
 cargo run --features network --example loopback
+cargo test --features network --test traversal -- --nocapture
 cargo test --features network --test weakNetwork -- --nocapture
 ```
 
 [弱网测试](tests/weakNetwork.rs) 让两个端点通过本机 UDP 转发器通信，模拟延迟、抖动、丢包、短时中断和持续断网。测试不修改系统网络设置，也不依赖公网。
+
+[穿透测试](tests/traversal/main.rs) 在回环地址启动 STUN 和 TURN/UDP 服务，使用临时端口验证认证、分配与双向转发。[NAT 模拟](tests/traversal/nat.rs) 隐藏本机地址候选，分别在提供和不提供 TURN 的情况下验证端口受限打洞与严格过滤。配置 TURN 后，ICE 可在同一次协商中选择直连或中继。测试服务只供本机使用。
 
 ## 接入流程
 
@@ -48,11 +51,21 @@ cargo test --features network --test weakNetwork -- --nocapture
 
 双栈增量协商默认给 IPv6 UDP 直连 50 毫秒的优先检查时间，最长为建连时限的四分之一。可用 `ipv6HeadStart` 调整。单栈和强制中继不等待。完整 SDP 模式由 ICE 自行排序。候选类型不足以确认双方在同一局域网。
 
+### 识别连接路径
+
+`selectedPath().await` 返回当前候选对。任一侧通过 TURN 时，`kind` 为 `Relay`。两端均使用本机地址候选时，回环通信记为 `Loopback`，匹配本机活动网卡前缀的其他设备记为 `Lan`。其余非中继路径统一为 `Direct`。网卡信息不可用时不推断局域网。虚拟网卡可能有相同前缀，路径判断仅用于诊断，不作为信任依据。
+
 ### 输入和重连
 
 双方协商后同时设置 `motion = true`，用 `trySendMotion` 和 `receiveMotion` 发送可覆盖的位置或累计位移。该通道无序、零重传，发送队列满时返回 `false`。两条通道之间没有顺序保证。上层须检查触点代次和序号，按下、释放和取消仍走可靠通道。
 
-输入保护应有独立的超时机制。ICE 检测失联可能需要数秒。失联后可调用 `ReconnectPolicy::connect`，每次尝试都由调用方重新校验设备并创建新连接。授权失败返回 `AccessDenied`，立即停止重试。取消等待即可停止重连。
+被控端获得输入权限后调用 `Connection::guardInput`，传入授权、超时时间和释放全部按键、按钮及触点的回调。保留返回的 `InputGuard`，让输入投递和释放使用同一个有序队列。
+
+- 可靠输入通过 `apply` 投递，输入心跳通过 `heartbeat` 续期。两者共用严格递增的序号。控制端需在输入授权有效期间定期发送心跳，例如每 80 毫秒一次，超时可从 250 毫秒起按网络情况调整。
+- 通过 `applyMotion` 投递已校验的移动事件。移动、重复序号和其他网络流量都不续期。
+- 失焦、切换目标或撤销权限时调用 `stop`。超时、连接关闭或保护对象销毁也会触发释放。一个保护对象只释放一次，过期后拒绝所有输入。恢复时重新确认授权并切换输入代次，避免旧消息进入新对象。
+
+失联后可调用 `ReconnectPolicy::connect`，每次尝试都由调用方重新校验设备并创建新连接。授权失败返回 `AccessDenied`，立即停止重试。取消等待即可停止重连。
 
 ## 许可
 

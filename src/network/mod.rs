@@ -1,7 +1,11 @@
 //! 单次 WebRTC 连接。通过已认证的信令服务交换完整 SDP，重连时创建新端点。
 //! 此层只传输二进制消息，调用方仍须验证设备身份并检查会话权限。
 
+mod input;
+mod path;
+pub use input::InputGuard;
 mod peer;
+pub use path::PathKind;
 mod reconnect;
 mod signaling;
 use peer::Peer;
@@ -180,6 +184,7 @@ impl PendingAnswer {
 /// 选中候选的实时快照。host 可能是公网地址，不能据此判定在同一局域网。
 #[derive(Debug, PartialEq, Eq)]
 pub struct SelectedPath {
+    pub kind: PathKind,
     pub local: SocketAddr,
     pub remote: SocketAddr,
     pub protocol: String,

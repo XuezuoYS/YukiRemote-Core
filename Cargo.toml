@@ -8,14 +8,18 @@ description = "Modular remote session SDK for YukiRemote"
 [features]
 default = []
 media = []
-network = ["dep:async-trait", "dep:thiserror", "dep:tokio", "dep:webrtc"]
+network = ["dep:async-trait", "dep:if-addrs", "dep:thiserror", "dep:tokio", "dep:webrtc"]
 turn-tls = ["network", "webrtc/turn-tls"]
 
 [dependencies]
+if-addrs = { version = "0.16", optional = true }
 async-trait = { version = "0.1", optional = true }
 thiserror = { version = "2", optional = true }
 tokio = { version = "1", features = ["macros", "rt", "sync", "time", "net", "io-util"], optional = true }
 webrtc = { version = "0.21.5", optional = true }
+
+[dev-dependencies]
+rtc = { version = "0.21.5", default-features = false, features = ["crypto-ring"] }
 
 [lints.rust]
 unsafe_code = "forbid"

@@ -14,6 +14,7 @@ use tokio::{
     time::{Instant, sleep, timeout},
 };
 use yuki_remote_core::network::{NetworkConfig, NetworkError, Trickle};
+use yuki_remote_core::session::{Capability::Input, SessionAccess};
 
 #[derive(Clone, Copy)]
 enum Condition {
@@ -119,8 +120,28 @@ async fn lossyLinkThenOutage() {
         assert_eq!(host.receive().await.unwrap(), b"resend");
         assert!(client.trySendMotion(b"latest").await.unwrap());
         assert_eq!(host.receiveMotion().await.unwrap(), b"latest");
+        let access = SessionAccess::negotiate(&[Input], &[Input], &[Input]).unwrap();
+        let (released, waitRelease) = tokio::sync::oneshot::channel();
+        let guard = host
+            .guardInput(&access, Duration::from_millis(250), move || {
+                released.send(Instant::now()).unwrap();
+            })
+            .unwrap();
+        client.send(b"down").await.unwrap();
+        assert_eq!(host.receive().await.unwrap(), b"down");
+        assert!(guard.apply(1, || {}));
         mode.send_replace(Condition::Offline);
         let start = Instant::now();
+        let releaseTime = timeout(Duration::from_secs(1), waitRelease)
+            .await
+            .unwrap()
+            .unwrap();
+        let delay = releaseTime.duration_since(start);
+        assert!(delay >= Duration::from_millis(240));
+        assert!(!guard.heartbeat(2));
+        assert!(!guard.applyMotion(|| panic!("stale motion")));
+        assert!(host.selectedPath().await.unwrap().is_some());
+        println!("Input released after {delay:?}");
         assert!(matches!(
             host.receive().await,
             Err(NetworkError::Disconnected)
