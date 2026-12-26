@@ -1,13 +1,13 @@
-//! 单次 WebRTC 连接。通过已认证的信令服务交换完整 SDP，重连时创建新端点。
-//! 此层只传输二进制消息，调用方仍须验证设备身份并检查会话权限。
+#![doc = include_str!("../../docs/network.md")]
 
 mod input;
 mod path;
-pub use input::InputGuard;
 mod peer;
-pub use path::PathKind;
 mod reconnect;
 mod signaling;
+
+pub use input::InputGuard;
+pub use path::PathKind;
 use peer::Peer;
 pub use reconnect::ReconnectPolicy;
 pub use signaling::Trickle;
@@ -69,7 +69,9 @@ pub struct IceServer {
 /// 默认从双栈网卡收集 UDP 候选，不访问外部 STUN/TURN。
 #[derive(Clone)]
 pub struct NetworkConfig {
+    /// 本地 UDP 绑定地址。默认枚举双栈网卡，端口 0 表示由系统分配。
     pub bind: Vec<SocketAddr>,
+    /// STUN 和 TURN 服务。默认空列表，不连接第三方服务。
     pub servers: Vec<IceServer>,
     /// TURN/TLS 信任的 CA 证书，每项为一张 DER 证书。使用 turns: 时必须提供。
     pub turnRoots: Vec<Vec<u8>>,
@@ -77,6 +79,7 @@ pub struct NetworkConfig {
     pub motion: bool,
     /// 双栈增量协商时，给 IPv6 直连留出的优先检查时间。设为零则同时检查。
     pub ipv6HeadStart: Duration,
+    /// 只使用本端 TURN 候选，必须提供可用的中继服务。
     pub relayOnly: bool,
     /// 禁用端点 UDP，仅通过已验证证书的 TURN/TLS 中继。忽略 bind 和非 TLS 服务。
     pub tcpOnly: bool,
@@ -101,9 +104,11 @@ impl Default for NetworkConfig {
 
 /// 仅包含本轮协商的数据，传递时由信令服务绑定目标设备和会话。
 pub struct Offer(pub String);
+/// 应答端生成的 SDP，只能交给同一轮的发起端。
 pub struct Answer(pub String);
 
 impl NetworkConfig {
+    /// 等待本端收集完成，再返回带候选的 SDP。增量协商请用 [Self::offerTrickle]。
     pub async fn offer(self) -> Result<(PendingOffer, Offer)> {
         self.startOffer(None).await
     }
@@ -174,6 +179,7 @@ impl PendingOffer {
     }
 }
 
+/// 应答已生成，发送给对端后调用 [Self::connect]。
 pub struct PendingAnswer(Peer);
 
 impl PendingAnswer {
@@ -228,6 +234,7 @@ pub struct PathStats {
 }
 
 impl Connection {
+    /// 返回当前选中的候选对。暂时没有可用路径时返回 None。
     pub async fn selectedPath(&self) -> Result<Option<SelectedPath>> {
         self.peer.untilClosed(self.peer.selectedPath()).await
     }
@@ -248,6 +255,7 @@ impl Connection {
         self.read(&self.control).await
     }
 
+    /// 查询当前候选对的统计信息。尚无统计时返回 None。
     pub async fn stats(&self) -> Result<Option<PathStats>> {
         self.peer.untilClosed(self.peer.stats()).await
     }
@@ -300,6 +308,7 @@ impl Connection {
             .await
     }
 
+    /// 结束会话并唤醒等待中的收发任务。可以重复调用。
     pub async fn close(&self) -> Result<()> {
         self.peer.close().await
     }

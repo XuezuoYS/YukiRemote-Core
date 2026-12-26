@@ -164,7 +164,18 @@ async fn rejectsUntrustedOrMismatchedCertificate() {
         if name == "127.0.0.1" {
             cfg.turnRoots = vec![certificate(name).1];
         }
-        assert!(matches!(cfg.offer().await, Err(NetworkError::NoCandidates)));
+        assert!(matches!(
+            cfg.clone().offer().await,
+            Err(NetworkError::NoCandidates)
+        ));
+        let (_pending, _offer, mut ice) = cfg.offerTrickle().await.unwrap();
+        assert!(matches!(
+            timeout(Duration::from_secs(7), ice.nextLocal())
+                .await
+                .unwrap(),
+            Err(NetworkError::NoCandidates)
+        ));
+        assert!(ice.nextLocal().await.unwrap().is_none());
         service.abort();
         stop.send(()).unwrap();
         assert_eq!(backend.await.unwrap().allocations, 0);

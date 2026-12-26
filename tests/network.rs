@@ -100,6 +100,40 @@ async fn rejectsInvalidSignalingAndRelayWithoutTurn() {
 }
 
 #[tokio::test]
+async fn signalingLimitsBeforeConnect() {
+    let config = loopback([127, 0, 0, 1].into());
+    let oversized = format!("v=0\r\n{}", "x".repeat(128 * 1024));
+    assert!(matches!(
+        config.clone().answer(Offer(oversized.clone())).await,
+        Err(NetworkError::InvalidDescription)
+    ));
+    let (pending, _, mut ice) = config.offerTrickle().await.unwrap();
+    let candidate = "candidate:1 1 udp 2130706431 127.0.0.1 45678 typ host";
+    for invalid in [
+        "candidate:   ".to_owned(),
+        format!("{candidate}\0"),
+        format!("{candidate}\r\na=end-of-candidates"),
+        format!("candidate:{}", "a".repeat(2039)),
+    ] {
+        assert!(matches!(
+            ice.addRemote(invalid),
+            Err(NetworkError::InvalidCandidate)
+        ));
+    }
+    for _ in 0..128 {
+        ice.addRemote(candidate.into()).unwrap();
+    }
+    assert!(matches!(
+        ice.addRemote(candidate.into()),
+        Err(NetworkError::InvalidCandidate)
+    ));
+    assert!(matches!(
+        pending.connect(Answer(oversized)).await,
+        Err(NetworkError::InvalidDescription)
+    ));
+}
+
+#[tokio::test]
 async fn turnRequiresCredentialsAndTlsTrust() {
     for (url, credential) in [
         ("turn:127.0.0.1:3478", ""),

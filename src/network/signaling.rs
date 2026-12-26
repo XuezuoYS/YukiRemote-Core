@@ -51,7 +51,8 @@ impl Trickle {
         )
     }
 
-    /// None 表示收集结束。候选包含地址信息，只发送给本轮已验证的对端。
+    /// None 表示收集结束。若整轮没有候选，首次结束时返回 NoCandidates。
+    /// 候选包含地址信息，只发送给本轮已验证的对端。
     pub async fn nextLocal(&mut self) -> Result<Option<String>> {
         if self.done {
             return Ok(None);
@@ -63,6 +64,9 @@ impl Trickle {
             .ok_or(NetworkError::Disconnected)??;
         if next.is_none() {
             self.done = true;
+            if self.sent == 0 {
+                return Err(NetworkError::NoCandidates);
+            }
         } else {
             self.sent += 1;
             if self.sent > LIMIT {
@@ -76,7 +80,9 @@ impl Trickle {
     pub fn addRemote(&mut self, line: String) -> Result<()> {
         if self.received >= LIMIT
             || line.len() > 2048
-            || !line.starts_with("candidate:")
+            || line
+                .strip_prefix("candidate:")
+                .is_none_or(|value| value.trim().is_empty())
             || line.contains(['\r', '\n', '\0'])
         {
             return Err(NetworkError::InvalidCandidate);
