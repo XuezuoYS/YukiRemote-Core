@@ -1,0 +1,27 @@
+# Local work
+.agents/
+.idea/
+.vs/
+.DS_Store
+Thumbs.db
+*.swp
+*.log
+*.dmp
+*.pcap
+*.pcapng
+
+# Rust (keep Cargo.lock)
+target/
+**/*.rs.bk
+/coverage/
+/dist/
+
+# Local configuration and credentials
+.env
+.env.*
+!.env.example
+*.key
+*.p12
+*.pfx
+/secrets/
+/runtime/
