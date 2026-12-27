@@ -184,7 +184,19 @@ fn deviceMessages() {
             .valid()
         );
     }
+    let session = SessionId(NonZeroU128::MAX);
+    assert!(
+        !Response::SessionReady {
+            session,
+            expiresInSeconds: 0
+        }
+        .valid()
+    );
     for action in [
+        Request::PrepareSession {
+            host,
+            requested: grant.clone(),
+        },
         Request::Guest,
         Request::OpenTemporary {
             approved: grant.clone(),
@@ -213,6 +225,14 @@ fn deviceMessages() {
         check(Identity::Request { id, action });
     }
     for result in [
+        Response::SessionReady {
+            session,
+            expiresInSeconds: 30,
+        },
+        Response::SessionEnded {
+            session,
+            reason: yuki_remote_core::session::EndReason::Disconnected,
+        },
         Response::GuestReady { device: controller },
         Response::TemporaryOpened {
             code: "000000001".into(),

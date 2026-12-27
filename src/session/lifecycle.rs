@@ -3,6 +3,11 @@ use crate::signaling::{Envelope, MAX_CANDIDATES, Signal};
 use std::{num::NonZeroU64, time::Instant};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "json",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 pub enum EndReason {
     Rejected,
     Closed,

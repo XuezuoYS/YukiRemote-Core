@@ -58,6 +58,7 @@ yuki-remote-core = { path = "../YukiRemote-Core", default-features = false, feat
 | 配对 | `pair`、`approvePair`、`rejectPair` | `pairPrompt`、`paired`、`pairRejected`、`temporaryPaired` |
 | 访客与临时入口 | `guest`、`openTemporary`、`closeTemporary` | `guestReady`、`temporaryOpened`、`temporaryClosed` |
 | 临时申请 | `accessTemporary` | `temporaryPrompt`、`temporaryPaired`、`pairRejected` |
+| 会话预留与结束通知 | `prepareSession` | `sessionReady`、`sessionEnded` |
 | 撤销设备、退出 | `revokeDevice`、`logout` | `deviceRevoked`、`loggedOut` |
 | 失败 | — | `failed`，原因见 [Failure](../src/signaling/identity.rs) |
 
@@ -91,12 +92,12 @@ yuki-remote-core = { path = "../YukiRemote-Core", default-features = false, feat
 
 ## 单轮会话
 
-1. 每轮使用全新会话编号。按控制端、被控端的固定顺序创建 `Session`。调用方核对当前授权，限制最大时长并安排定时检查。Server 需要防止重建已结束的会话编号。
+1. 每轮先从 Server 取得全新会话编号。控制端用 `prepareSession` 提交 host 和 requested，收到 `sessionReady` 后须在 expiresInSeconds 内发出邀请。单次授权在预留成功时消耗。按控制端、被控端的固定顺序创建 `Session`。调用方核对当前授权，限制最大时长并安排定时检查。Server 需要防止重建已结束的会话编号。
 2. 端点发送用 `outgoing`，接收或中转用 `apply`。两者都会推进本地状态，同一消息在同一实例只处理一次。发送方身份来自已验证的连接或可信转发端。不要用消息里的 `from` 自证身份。中转端只转交已通过检查的原消息。
 3. 控制端发 `Invite`，被控端发 `Accept` 或 `Reject`。邀请至少有一项能力符合本地策略。被控端通过 `Accept` 确认的每项权限都必须在请求和本地策略内。通过 `accepted` 获取协商结果，用于配置轨道。
 4. 双方事先约定由哪一端发 `Offer`，另一端回 `Answer`。每端发出自己的 SDP 后才可发送 `Candidate`，用 `CandidatesDone` 结束本方向的候选交换。完整 SDP 可跳过增量候选。中转不按信令连接的地址族过滤候选。
 5. 交换完 Offer 和 Answer 后，本地 WebRTC 建连成功的端点各发一次 `Connected`。发出确认后本端停止发送候选。双方确认后才能从 `active` 取得操作权限。执行每种操作还要核对对应的 `Capability`。
-6. 任一端可发 `Close`，被控端可发 `Revoke`。本地断线、管理员撤销等情况调用 `end`。到期时调用 `phase(now)` 触发过期。状态机不自带计时线程，结束时调用方须同时停止输入、媒体和连接。
+6. 任一端可发 `Close`，被控端可发 `Revoke`。收到 `sessionEnded` 时按 session 查找本轮并调用 `end(reason)`。通知由服务端发出，不占端点的消息序号。信令断线时主动结束本地会话。到期时调用 `phase(now)` 触发过期。状态机不自带计时线程，结束时调用方须同时停止输入、媒体和连接。
 7. 发送失败、序号缺失或连接丢失时结束本轮。重连须重新核对权限、更换会话编号和输入代次，不能复用旧的 SDP、候选或输入快照。
 
 ### 接入边界

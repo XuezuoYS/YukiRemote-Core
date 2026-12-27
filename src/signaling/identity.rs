@@ -1,6 +1,6 @@
 //! 账号登录、设备认证与配对的消息契约。凭据验证和请求关联由认证服务完成。
 use super::validCapabilities;
-use crate::session::{AccountId, Capability, DeviceId, RequestId};
+use crate::session::{AccountId, Capability, DeviceId, EndReason, RequestId, SessionId};
 
 pub const DEVICE_PAGE_SIZE: usize = 32;
 
@@ -110,6 +110,10 @@ pub enum Request {
     RemoveGrant {
         controller: DeviceId,
     },
+    PrepareSession {
+        host: DeviceId,
+        requested: Grant,
+    },
     Pair {
         host: DeviceId,
         requested: Grant,
@@ -163,6 +167,14 @@ pub enum Response {
         host: DeviceId,
         approved: Grant,
         expiresInSeconds: u32,
+    },
+    SessionReady {
+        session: SessionId,
+        expiresInSeconds: u32,
+    },
+    SessionEnded {
+        session: SessionId,
+        reason: EndReason,
     },
     HeartbeatAck,
     DeviceUpdated,
@@ -243,7 +255,9 @@ impl Request {
             }
             Self::Login { account, .. } => text(account, 256),
             Self::Prove { proof } => text(proof, 16 * 1024),
-            Self::Pair { requested, .. } => requested.valid(),
+            Self::PrepareSession { requested, .. } | Self::Pair { requested, .. } => {
+                requested.valid()
+            }
             Self::ApprovePair { approved } => approved.valid(),
             Self::Authenticate { .. }
             | Self::RejectPair
@@ -259,7 +273,10 @@ impl Response {
                 code,
                 expiresInSeconds,
             } => validCode(code) && *expiresInSeconds > 0,
-            Self::TemporaryClosed => true,
+            Self::SessionReady {
+                expiresInSeconds, ..
+            } => *expiresInSeconds > 0,
+            Self::SessionEnded { .. } | Self::TemporaryClosed => true,
             Self::TemporaryPrompt {
                 controller,
                 host,
