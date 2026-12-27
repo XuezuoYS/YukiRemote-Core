@@ -82,21 +82,22 @@ async fn hardwareTracks() -> Result {
                 let mut image = vec![128; 640 * 368 * 3 / 2];
                 let mut audio = Codec::opusEncoder(96000)?;
                 let mut opus = Codec::opusDecoder()?;
+                let mut decoded = vec![];
+                let mut expected = vec![];
                 for i in 0..4 {
                     for (j, x) in image[..640 * 368].iter_mut().enumerate() {
                         *x = (j / 32 % 160) as u8 + 25 + i * 8;
                     }
+                    expected.push(image[5000]);
+                    let mut packets = vec![];
                     if i == 2 {
-                        assert!(
-                            enc.adapt(
-                                Duration::from_secs(1),
-                                Feedback {
-                                    lossPermille: 50,
-                                    ..Default::default()
-                                }
-                            )?
-                            .is_empty()
-                        );
+                        packets.extend(enc.adapt(
+                            Duration::from_secs(1),
+                            Feedback {
+                                lossPermille: 50,
+                                ..Default::default()
+                            },
+                        )?);
                         assert_eq!(enc.bitrate(), 4_500_000);
                     }
                     if i == 3 {
@@ -115,24 +116,23 @@ async fn hardwareTracks() -> Result {
                     } else {
                         a.takeKeyframeRequest().await?
                     };
-                    let packet = enc.push(&image, i as i64 * 1000, key)?.remove(0);
+                    packets.extend(enc.push(&image, i as i64 * 1000, key)?);
                     if i == 3 {
-                        assert!(packet.key);
-                        dec = Codec::videoDecoder(codec, hardware)?;
+                        packets.extend(enc.finish()?);
                     }
-                    if i == 2 && hardware == Hardware::Amd {
-                        assert!(packet.key);
+                    for packet in packets {
+                        if packet.pts == 3000 {
+                            assert!(packet.key);
+                            decoded.extend(dec.finish()?);
+                            dec = Codec::videoDecoder(codec, hardware)?;
+                        }
+                        if packet.pts == 2000 && hardware == Hardware::Amd {
+                            assert!(packet.key);
+                        }
+                        a.sendVideo(packet.pts as u32, &packet.data).await?;
+                        let frame = b.receiveVideo().await?;
+                        decoded.extend(dec.push(&frame.data, frame.timestamp as i64, false)?);
                     }
-                    a.sendVideo(packet.pts as u32, &packet.data).await?;
-                    let frame = b.receiveVideo().await?;
-                    let out = dec
-                        .push(&frame.data, frame.timestamp as i64, false)?
-                        .remove(0);
-                    assert_eq!(
-                        (out.width, out.height, out.pts),
-                        (640, 368, i as i64 * 1000)
-                    );
-                    assert!(out.data[5000].abs_diff(image[5000]) < 10);
                     let packet = audio.push(&[0; 3840], i as i64 * 960, false)?.remove(0);
                     a.sendAudio(i as u32 * 960, &packet.data).await?;
                     let frame = b.receiveAudio().await?;
@@ -142,6 +142,15 @@ async fn hardwareTracks() -> Result {
                             .len(),
                         3840
                     );
+                }
+                decoded.extend(dec.finish()?);
+                assert_eq!(decoded.len(), 4);
+                for (i, out) in decoded.iter().enumerate() {
+                    assert_eq!(
+                        (out.width, out.height, out.pts),
+                        (640, 368, i as i64 * 1000)
+                    );
+                    assert!(out.data[5000].abs_diff(expected[i]) < 10);
                 }
                 audio.finish()?;
                 tokio::try_join!(a.close(), b.close())?;
@@ -169,4 +178,119 @@ async fn receiverReports() -> Result {
         Err("no report".into())
     })
     .await?
+}
+#[cfg(all(windows, feature = "ffmpeg"))]
+#[tokio::test]
+#[ignore = "needs a Windows playback endpoint, writes silence"]
+async fn opusReorderAndResume() -> Result {
+    use std::{sync::Arc, time::Instant};
+    use yuki_remote_core::media::{
+        ffmpeg::{Hardware, VideoCodec, VideoConfig},
+        windows::{
+            Run,
+            audio::{AudioClock, AudioSink},
+        },
+    };
+    let (a, b) = pair(VideoFormat::H264).await?;
+    let b = Arc::new(b);
+    let receiver = b.clone();
+    let run = Run {
+        epoch: Instant::now(),
+        duration: Duration::from_millis(500),
+        config: VideoConfig {
+            codec: VideoCodec::H264,
+            hardware: Hardware::Nvidia,
+            width: 1280,
+            height: 720,
+            fps: 60,
+            bitrate: 8_000_000,
+        },
+    };
+    let task = tokio::task::spawn_blocking(move || {
+        run.playAudio(&receiver, AudioSink::SilentProbe, &AudioClock::default())
+    });
+    // Opus 20 ms silence. The second and third packets arrive out of order.
+    for index in [0, 2, 1, 1] {
+        a.sendAudio(index * 960, &[248, 255, 254]).await?;
+    }
+    tokio::time::sleep(Duration::from_millis(230)).await;
+    for index in 11..16 {
+        a.sendAudio(index * 960, &[248, 255, 254]).await?;
+    }
+    let stats = timeout(Duration::from_secs(3), task)
+        .await??
+        .map_err(|e| e.to_string())?;
+    println!("{stats:?}");
+    assert_eq!(stats.packets, 9);
+    assert!(stats.missing >= 3 && stats.resets >= 1);
+    assert!(stats.blocks >= 8);
+    tokio::try_join!(a.close(), b.close())?;
+    Ok(())
+}
+
+#[cfg(all(windows, feature = "ffmpeg"))]
+#[tokio::test]
+#[ignore = "plays 240 ms of low-level Opus over loopback and checks the playback clock"]
+async fn audibleOpusPath() -> Result {
+    use std::{sync::Arc, time::Instant};
+    use yuki_remote_core::media::{
+        ffmpeg::{Codec, Hardware, VideoCodec, VideoConfig},
+        windows::{
+            Run,
+            audio::{AudioClock, AudioSink},
+        },
+    };
+    let (a, b) = pair(VideoFormat::H264).await?;
+    let b = Arc::new(b);
+    let receiver = b.clone();
+
+    let mut encoder = Codec::opusEncoder(96000)?;
+    let pcm: Vec<_> = (0..960)
+        .flat_map(|i| {
+            let x = ((i as f32 * std::f32::consts::TAU / 48.).sin() * 32.) as i16;
+            [x, x].into_iter().flat_map(i16::to_le_bytes)
+        })
+        .collect();
+    let epoch = Instant::now() + Duration::from_millis(100);
+    let run = Run {
+        epoch,
+        duration: Duration::from_millis(240),
+        config: VideoConfig {
+            codec: VideoCodec::H264,
+            hardware: Hardware::Nvidia,
+            width: 1280,
+            height: 720,
+            fps: 60,
+            bitrate: 8_000_000,
+        },
+    };
+    let clock = Arc::new(AudioClock::default());
+    let renderClock = clock.clone();
+    let task = tokio::task::spawn_blocking(move || {
+        run.playAudio(&receiver, AudioSink::Speakers, &renderClock)
+    });
+    let mut tick = 0;
+    let mut detected = None;
+
+    while Instant::now() < epoch + Duration::from_millis(400) {
+        if tick < 12 && Instant::now() >= epoch + Duration::from_millis(20 * (tick + 1)) {
+            let packet = encoder.push(&pcm, (tick * 960) as i64, false)?.remove(0);
+            a.sendAudio((tick * 960) as u32, &packet.data).await?;
+            tick += 1;
+        }
+        if detected.is_none() && tick > 0 {
+            detected = clock
+                .videoDue(0, Instant::now())
+                .map(|at| at.saturating_duration_since(epoch));
+        }
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    encoder.finish()?;
+    let stats = task.await?.map_err(|e| e.to_string())?;
+    tokio::try_join!(a.close(), b.close())?;
+    println!("estimated first block playout including packetization {detected:?}, {stats:?}");
+    assert!(detected.is_some());
+    assert_eq!(stats.blocks, 12);
+    assert_eq!(stats.missing, 0);
+    Ok(())
 }

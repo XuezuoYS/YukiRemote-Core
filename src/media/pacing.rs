@@ -215,6 +215,26 @@ mod adaptive {
             }
             let mut control = self.control.clone();
             let bitrate = control.observe(now, feedback);
+            self.apply(control, bitrate, source)
+        }
+        pub fn retargetSurface(
+            &mut self,
+            bitrate: u32,
+            frame: &GpuFrame,
+        ) -> Result<Vec<Output>, Error> {
+            if !self.gpu || !(10000..=500_000_000).contains(&bitrate) {
+                return Err(Error::InvalidInput);
+            }
+            let control = BitrateController::new(bitrate.min(4_000_000), bitrate, bitrate)
+                .ok_or(Error::InvalidInput)?;
+            self.apply(control, bitrate, Some(frame))
+        }
+        fn apply(
+            &mut self,
+            control: BitrateController,
+            bitrate: u32,
+            source: Option<&GpuFrame>,
+        ) -> Result<Vec<Output>, Error> {
             if bitrate == self.bitrate() {
                 self.control = control;
                 return Ok(vec![]);

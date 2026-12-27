@@ -327,6 +327,9 @@ impl Stream {
     }
 }
 impl Connection {
+    pub fn audioEnabled(&self) -> bool {
+        self.peer.tracks.audio.is_some()
+    }
     pub fn videoFormat(&self) -> Option<VideoFormat> {
         self.peer.tracks.video.as_ref()?.format
     }

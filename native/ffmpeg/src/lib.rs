@@ -1,5 +1,7 @@
 //! Safe ownership boundary for one FFmpeg 8 codec context per session.
 #[cfg(windows)]
+pub mod audio;
+#[cfg(windows)]
 pub mod desktop;
 use std::{
     ffi::{CStr, c_char, c_int, c_void},
@@ -62,6 +64,7 @@ unsafe extern "C" {
         source: *const c_void,
     ) -> c_int;
     fn yukiSurface(ctx: *mut c_void, out: *mut *mut c_void) -> c_int;
+    fn yukiDimensions(frame: *const c_void, width: *mut i32, height: *mut i32);
     fn yukiPts(frame: *const c_void) -> i64;
     fn yukiRelease(frame: *mut c_void);
     fn yukiSubmitSurface(ctx: *mut c_void, frame: *const c_void, key: c_int) -> c_int;
@@ -276,6 +279,12 @@ impl Drop for Codec {
 /// Owned decoder surface. Release promptly to avoid exhausting the hardware pool.
 pub struct GpuFrame(NonNull<c_void>);
 impl GpuFrame {
+    pub fn size(&self) -> (u32, u32) {
+        let (mut w, mut h) = (0, 0);
+        // SAFETY: live frame and two writable output slots.
+        unsafe { yukiDimensions(self.0.as_ptr(), &mut w, &mut h) };
+        (w as u32, h as u32)
+    }
     pub fn pts(&self) -> i64 {
         // SAFETY: the owned frame is live throughout the read.
         unsafe { yukiPts(self.0.as_ptr()) }

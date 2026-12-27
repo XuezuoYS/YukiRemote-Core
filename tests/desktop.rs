@@ -25,11 +25,23 @@ fn movingD3d11Pattern() -> Result<(), Error> {
         let first = source.capture(0, 0)?.unwrap();
         let mut enc = Codec::surfaceEncoder(cfg, &first)?;
         let mut dec = Codec::videoDecoder(cfg.codec, hardware)?;
-        let mut images = vec![];
+        let mut packets = vec![];
         for frame in [first, source.capture(0, 1000)?.unwrap()] {
-            let packet = enc.pushSurface(&frame, false)?.remove(0);
-            let out = dec.push(&packet.data, packet.pts, false)?.remove(0);
-            assert_eq!((out.width, out.height, out.pts), (2560, 1440, frame.pts()));
+            packets.extend(enc.pushSurface(&frame, false)?);
+        }
+        packets.extend(enc.finish()?);
+        let mut decoded = vec![];
+        for p in packets {
+            decoded.extend(dec.push(&p.data, p.pts, false)?);
+        }
+        decoded.extend(dec.finish()?);
+        assert_eq!(decoded.len(), 2);
+        let mut images = vec![];
+        for (i, out) in decoded.into_iter().enumerate() {
+            assert_eq!(
+                (out.width, out.height, out.pts),
+                (2560, 1440, i as i64 * 1000)
+            );
             images.push(out.data);
         }
         let changed = images[0][..2560 * 1440]

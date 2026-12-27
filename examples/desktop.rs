@@ -20,10 +20,16 @@ mod desktop {
     use yuki_remote_core::{
         media::{
             ffmpeg::{Hardware, VideoCodec, VideoConfig},
-            windows::{Run, Source},
+            windows::{
+                Run, Source, Target,
+                audio::{AudioClock, AudioSink, AudioSource},
+            },
         },
         network::{NetworkConfig, Trickle, tracks::Tracks},
-        session::{Capability::Video, SessionAccess},
+        session::{
+            Capability::{Audio, Video},
+            SessionAccess,
+        },
     };
     pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
     async fn redirect(
@@ -42,7 +48,7 @@ mod desktop {
         receiver.addRemote(fields.join(" "))?;
         Ok(endpoint)
     }
-    async fn relay(socket: Arc<UdpSocket>, a: SocketAddr, b: SocketAddr, start: Instant) {
+    async fn relay(socket: Arc<UdpSocket>, a: SocketAddr, b: SocketAddr, start: Option<Instant>) {
         let mut buf = [0; 65535];
         let mut seq = 0u64;
         loop {
@@ -57,7 +63,7 @@ mod desktop {
                 continue;
             };
             seq += 1;
-            let weak = Instant::now() >= start;
+            let weak = start.is_some_and(|at| Instant::now() >= at);
             if weak && seq.is_multiple_of(200) {
                 continue;
             }
@@ -74,6 +80,32 @@ mod desktop {
             });
         }
     }
+    fn parseTarget(value: &str) -> Result<Target> {
+        let (size, rest) = value
+            .split_once('@')
+            .ok_or("expected WIDTHxHEIGHT@FPS,BPS")?;
+        let (w, h) = size.split_once('x').ok_or("expected WIDTHxHEIGHT")?;
+        let (fps, rate) = rest.split_once(',').ok_or("expected FPS,BPS")?;
+        let target = Target {
+            width: w.parse()?,
+            height: h.parse()?,
+            fps: fps.parse()?,
+            bitrate: rate.parse()?,
+        };
+        target.fit((target.width, target.height))?;
+        Ok(target)
+    }
+    #[cfg(test)]
+    #[test]
+    fn manualTargets() {
+        let target = parseTarget("1600x900@75,12000000").unwrap();
+        assert_eq!(
+            (target.width, target.height, target.fps, target.bitrate),
+            (1600, 900, 75, 12_000_000)
+        );
+        assert!(parseTarget("0x0@90,10000000").is_err());
+        assert!(parseTarget("1920x1080@90").is_err());
+    }
     pub async fn run() -> Result<()> {
         let args: Vec<_> = std::env::args().skip(1).collect();
         let has = |name: &str| args.iter().any(|s| s == name);
@@ -83,6 +115,18 @@ mod desktop {
             Source::Pattern
         };
         let weak = has("--weak");
+        let seconds = args
+            .iter()
+            .find_map(|s| s.strip_prefix("--seconds="))
+            .unwrap_or("8")
+            .parse::<u64>()?;
+        if !(4..=3600).contains(&seconds) {
+            return Err("seconds must be 4..3600".into());
+        }
+        let duration = Duration::from_secs(seconds);
+        let vary = has("--vary");
+        let system = has("--system-audio");
+        let audio = has("--audio") || system;
         let config = VideoConfig {
             hardware: if has("--amd") {
                 Hardware::Amd
@@ -95,9 +139,33 @@ mod desktop {
             fps: 90,
             bitrate: 32_000_000,
         };
-        let caps = [Video];
+        let initial = args
+            .iter()
+            .find_map(|s| s.strip_prefix("--target="))
+            .map(parseTarget)
+            .transpose()?;
+        if vary && (has("--interactive") || initial.is_some()) {
+            return Err("choose manual or scripted targets".into());
+        }
+        let (control, requested) = tokio::sync::watch::channel(initial.unwrap_or(config.into()));
+        if has("--interactive") {
+            eprintln!("Enter WIDTHxHEIGHT@FPS,BPS to change the live stream.");
+            std::thread::spawn(move || {
+                for line in std::io::stdin().lines().map_while(std::result::Result::ok) {
+                    match parseTarget(line.trim()) {
+                        Ok(value) => {
+                            if control.send(value).is_err() {
+                                break;
+                            }
+                        }
+                        Err(error) => eprintln!("ignored invalid target: {error}"),
+                    }
+                }
+            });
+        }
+        let caps = [Video, Audio];
         let access = SessionAccess::negotiate(&caps, &caps, &caps).unwrap();
-        let tracks = Tracks::new(&access, Some(config.codec.into()), false)?;
+        let tracks = Tracks::new(&access, Some(config.codec.into()), audio)?;
         let cfg = NetworkConfig {
             bind: vec!["127.0.0.1:0".parse()?],
             tracks: if weak {
@@ -114,23 +182,14 @@ mod desktop {
         let a = redirect(&mut left, &mut right, proxy).await?;
         let b = redirect(&mut right, &mut left, proxy).await?;
         let epoch = Instant::now() + Duration::from_secs(2);
-        let task = tokio::spawn(relay(
-            socket,
-            a,
-            b,
-            if weak {
-                epoch
-            } else {
-                epoch + Duration::from_secs(60)
-            },
-        ));
+        let task = tokio::spawn(relay(socket, a, b, weak.then_some(epoch)));
         let (sender, receiver) = tokio::try_join!(caller.connect(answer), callee.connect())?;
         for peer in [&sender, &receiver] {
             if peer.selectedPath().await?.ok_or("no path")?.remote != proxy {
                 return Err("unexpected path".into());
             }
         }
-        let duration = Duration::from_secs(8);
+
         let run = Arc::new(Run {
             epoch,
             duration,
@@ -141,22 +200,106 @@ mod desktop {
         let rx = Arc::new(receiver);
         let host = tx.clone();
         let client = rx.clone();
-        let send = spawn_blocking(move || sendRun.send(&host, source));
+        let clock = Arc::new(AudioClock::default());
+        let audioTx = tx.clone();
+        let audioRx = rx.clone();
+        let audioRun = run.clone();
+        let playbackRun = run.clone();
+        let playbackClock = clock.clone();
+        let sound = spawn_blocking(move || {
+            audio
+                .then(|| {
+                    audioRun.sendAudio(
+                        &audioTx,
+                        if system {
+                            AudioSource::System
+                        } else {
+                            AudioSource::Pattern
+                        },
+                    )
+                })
+                .transpose()
+        });
+        let play = spawn_blocking(move || {
+            audio
+                .then(|| playbackRun.playAudio(&audioRx, AudioSink::SilentProbe, &playbackClock))
+                .transpose()
+        });
+        let send = spawn_blocking(move || {
+            let mut last = u64::MAX;
+            let mut previous = None;
+            let period = (seconds / 4).clamp(1, 30);
+            sendRun.sendWith(&host, source, |elapsed, stats| {
+                let i = elapsed.as_secs() / period;
+                let target = match if vary { i % 4 } else { 0 } {
+                    1 => Target {
+                        width: 1280,
+                        height: 720,
+                        fps: 60,
+                        bitrate: 8_000_000,
+                    },
+                    2 => Target {
+                        width: 1280,
+                        height: 720,
+                        fps: 60,
+                        bitrate: 5_000_000,
+                    },
+                    3 => Target {
+                        width: 1920,
+                        height: 1080,
+                        fps: 75,
+                        bitrate: 16_000_000,
+                    },
+                    _ => *requested.borrow(),
+                };
+                if i != last || previous != Some(target) {
+                    previous = Some(target);
+                    println!(
+                        "t={} sent={} bytes={} current={} next={target:?}",
+                        elapsed.as_secs(),
+                        stats.sent,
+                        stats.bytes,
+                        stats.bitrate
+                    );
+                    last = i;
+                }
+                target
+            })
+        });
         let render = spawn_blocking(move || {
             let mut samples = vec![];
-            let stats = run.render(&client, |pts, now| {
-                let time = now.duration_since(epoch).as_secs_f64();
-                samples.push((pts as f64 / 90000., time));
-            })?;
+            let stats =
+                run.renderSynced(&client, audio.then_some(clock.as_ref()), |pts, now| {
+                    let time = now.duration_since(epoch).as_secs_f64();
+                    samples.push((pts as f64 / 90000., time));
+                })?;
             Ok::<_, Box<dyn std::error::Error + Send + Sync>>((stats, samples))
         });
-        let (sent, received) = tokio::join!(send, render);
+        let (sent, received, sound, play) = tokio::join!(send, render, sound, play);
         task.abort();
         tokio::try_join!(tx.close(), rx.close())?;
+        if let (Some(input), Some(output)) = (sound??, play??) {
+            println!("capture {input:?} playback {output:?}");
+            if input.packets == 0 || output.packets == 0 || output.blocks == 0 {
+                return Err("audio stalled".into());
+            }
+        }
         let sent = sent??;
         println!("weak={weak} {sent:?}");
         let (stats, samples) = received??;
         println!("{stats:?}");
+        if audio {
+            if stats.synced == 0 {
+                return Err("audio clock unavailable".into());
+            }
+            println!(
+                "mean absolute A/V skew {:.2} ms",
+                stats.absSkewUs as f64 / stats.synced as f64 / 1000.
+            );
+        }
+        if vary && (sent.switches < 3 || stats.resizes < 2) {
+            return Err("target changes did not reach renderer".into());
+        }
         let mut latency: Vec<_> = samples
             .iter()
             .filter(|(src, _)| *src >= 1.)
@@ -166,7 +309,11 @@ mod desktop {
             return Err("no steady-state presents".into());
         }
         latency.sort_by(f64::total_cmp);
-        let fps = samples.iter().filter(|(_, t)| *t >= 1. && *t < 8.).count() as f64 / 7.;
+        let fps = samples
+            .iter()
+            .filter(|(_, t)| *t >= 1. && *t < seconds as f64)
+            .count() as f64
+            / (seconds - 1) as f64;
         println!(
             "steady present {fps:.2} fps, capture-to-Present median {:.2} ms p95 {:.2} ms",
             latency[latency.len() / 2],

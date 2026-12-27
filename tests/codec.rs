@@ -114,8 +114,19 @@ fn qhd() -> Result<(), Error> {
                     }
                 }
             }
+            let pending = 90 - count;
+            let mut tail = vec![];
+            for p in enc.finish()? {
+                tail.extend(dec.push(&p.data, p.pts, false)?);
+            }
+            tail.extend(dec.finish()?);
+            for out in tail {
+                assert_eq!((out.width, out.height, out.pts), (2560, 1440, count * 1000));
+                count += 1;
+            }
+            assert!(pending <= 2, "{pending} frames buffered before flush");
             println!(
-                "{hardware:?} {codec:?}: {count} frames in {:?}",
+                "{hardware:?} {codec:?}: {count} frames ({pending} on flush) in {:?}",
                 start.elapsed()
             );
             assert_eq!(count, 90);
@@ -142,46 +153,62 @@ fn gpuSurfaces() -> Result<(), Error> {
             let mut gpu = GpuDecoder::new(codec, hardware)?;
             let mut output = None;
             let mut sink = Codec::videoDecoder(codec, hardware)?;
+            let mut packets = vec![];
             for i in 0..10 {
                 let mut image = vec![128; 640 * 368 * 3 / 2];
                 image[..640 * 368].fill(32 + i * 12);
-                let packet = source.push(&image, i as i64 * 1500, false)?.remove(0);
-                let surface = gpu.push(&packet.data, packet.pts)?.remove(0);
-                if output.is_none() {
-                    assert!(
-                        Codec::surfaceEncoder(VideoConfig { width: 1280, ..cfg }, &surface)
-                            .is_err()
-                    );
-                    output = Some(AdaptiveEncoder::fromSurface(
-                        cfg, 1_000_000, 6_000_000, &surface,
-                    )?);
-                }
-                if i == 5 {
-                    let enc = output.as_mut().unwrap();
-                    assert!(
-                        enc.adaptSurface(
+                packets.extend(source.push(&image, i as i64 * 1500, false)?);
+            }
+            packets.extend(source.finish()?);
+            assert_eq!(packets.len(), 10);
+            let mut encoded = vec![];
+            let mut submit =
+                |surface: yuki_remote_core::media::ffmpeg::GpuFrame| -> Result<(), Error> {
+                    let i = surface.pts() / 1500;
+                    if output.is_none() {
+                        assert!(
+                            Codec::surfaceEncoder(VideoConfig { width: 1280, ..cfg }, &surface)
+                                .is_err()
+                        );
+                        output = Some(AdaptiveEncoder::fromSurface(
+                            cfg, 1_000_000, 6_000_000, &surface,
+                        )?);
+                    }
+                    if i == 5 {
+                        let enc = output.as_mut().unwrap();
+                        encoded.extend(enc.adaptSurface(
                             std::time::Duration::from_secs(1),
                             Feedback {
                                 lossPermille: 60,
                                 ..Default::default()
                             },
-                            &surface
-                        )?
-                        .is_empty()
-                    );
-                    assert_eq!(enc.bitrate(), 2_250_000);
+                            &surface,
+                        )?);
+                        assert_eq!(enc.bitrate(), 2_250_000);
+                    }
+                    encoded.extend(output.as_mut().unwrap().pushSurface(&surface, false)?);
+                    Ok(())
+                };
+            for p in packets {
+                for f in gpu.push(&p.data, p.pts)? {
+                    submit(f)?
                 }
-                let packet = output
-                    .as_mut()
-                    .unwrap()
-                    .pushSurface(&surface, false)?
-                    .remove(0);
-                drop(surface);
-                let frame = sink.push(&packet.data, packet.pts, false)?.remove(0);
-                assert_eq!(frame.pts, i as i64 * 1500);
-                assert!(frame.data[1200].abs_diff(image[1200]) < 8);
             }
-            assert!(gpu.finish()?.is_empty());
+            for f in gpu.finish()? {
+                submit(f)?
+            }
+            encoded.extend(output.unwrap().finish()?);
+            assert_eq!(encoded.len(), 10);
+            let mut frames = vec![];
+            for p in encoded {
+                frames.extend(sink.push(&p.data, p.pts, false)?);
+            }
+            frames.extend(sink.finish()?);
+            assert_eq!(frames.len(), 10);
+            for (i, f) in frames.iter().enumerate() {
+                assert_eq!(f.pts, i as i64 * 1500);
+                assert!(f.data[1200].abs_diff(32 + i as u8 * 12) < 8);
+            }
         }
     }
     Ok(())

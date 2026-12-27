@@ -21,7 +21,7 @@ struct Processor {
     ComPtr<ID3D11VideoProcessor> processor;
     UINT width=0, height=0;
 
-    HRESULT init(ID3D11Device *gpu, UINT w, UINT h, bool encode) {
+    HRESULT init(ID3D11Device *gpu, UINT w, UINT h, bool encode, UINT outW=0, UINT outH=0) {
         width=w;
         height=h;
         ComPtr<ID3D11DeviceContext> immediate;
@@ -31,14 +31,18 @@ struct Processor {
         D3D11_VIDEO_PROCESSOR_CONTENT_DESC desc={};
         desc.InputFrameFormat=D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE;
         desc.InputFrameRate=desc.OutputFrameRate={90,1};
-        desc.InputWidth=desc.OutputWidth=w;
-        desc.InputHeight=desc.OutputHeight=h;
+        desc.InputWidth=w;
+        desc.InputHeight=h;
+        desc.OutputWidth=outW?outW:w;
+        desc.OutputHeight=outH?outH:h;
         desc.Usage=D3D11_VIDEO_USAGE_PLAYBACK_NORMAL;
         CHECK(device->CreateVideoProcessorEnumerator(&desc,&formats));
         CHECK(device->CreateVideoProcessor(formats.Get(),0,&processor));
         context->VideoProcessorSetStreamAutoProcessingMode(processor.Get(),0,FALSE);
         RECT rect={0,0,(LONG)w,(LONG)h};
         context->VideoProcessorSetStreamSourceRect(processor.Get(),0,TRUE,&rect);
+        rect.right=desc.OutputWidth;
+        rect.bottom=desc.OutputHeight;
         context->VideoProcessorSetStreamDestRect(processor.Get(),0,TRUE,&rect);
         D3D11_VIDEO_PROCESSOR_COLOR_SPACE rgb={}, yuv={};
         yuv.YCbCr_Matrix=1; // BT.709
@@ -109,16 +113,29 @@ struct Source {
             CHECK(hw->device_context->QueryInterface(IID_PPV_ARGS(&paint)));
         }
         if(w<2||h<2||w>8192||h>8192||(w|h)&1) return E_INVALIDARG;
-        CHECK(vp.init(gpu,w,h,true));
-        pool=av_hwframe_ctx_alloc(device);
-        if(!pool) return E_OUTOFMEMORY;
-        auto *frames=(AVHWFramesContext*)pool->data;
+        return resize(w,h,w,h);
+    }
+    HRESULT resize(UINT srcW,UINT srcH,UINT w,UINT h){
+        if(w<2||h<2||w>srcW||h>srcH||((w|h)&1)) return E_INVALIDARG;
+        auto *hw=(AVD3D11VADeviceContext*)((AVHWDeviceContext*)device->data)->hwctx;
+        Processor next;
+        CHECK(next.init(hw->device,srcW,srcH,true,w,h));
+        auto *newPool=av_hwframe_ctx_alloc(device);
+        if(!newPool) return E_OUTOFMEMORY;
+        auto *frames=(AVHWFramesContext*)newPool->data;
         frames->format=AV_PIX_FMT_D3D11;
         frames->sw_format=AV_PIX_FMT_NV12;
         frames->width=w;
         frames->height=h;
         ((AVD3D11VAFramesContext*)frames->hwctx)->BindFlags=D3D11_BIND_RENDER_TARGET;
-        return av_hwframe_ctx_init(pool)<0 ? DXGI_ERROR_UNSUPPORTED : S_OK;
+        if(av_hwframe_ctx_init(newPool)<0){
+            av_buffer_unref(&newPool);
+            return DXGI_ERROR_UNSUPPORTED;
+        }
+        vp=std::move(next);
+        av_buffer_unref(&pool);
+        pool=newPool;
+        return S_OK;
     }
 
     void draw(UINT tick){
@@ -179,6 +196,9 @@ extern "C" HRESULT yukiSource(Source **out,int amd,int output,UINT *w,UINT *h){
 extern "C" HRESULT yukiCapture(Source *s,UINT wait,int64_t pts,AVFrame **out){
     return s->next(wait,pts,out);
 }
+extern "C" HRESULT yukiResize(Source *s,UINT w,UINT h){
+    return s->resize(s->vp.width,s->vp.height,w,h);
+}
 extern "C" void yukiEndSource(Source *s){delete s;}
 
 struct Preview{
@@ -228,7 +248,14 @@ struct Preview{
         ComPtr<ID3D11Device> device;
         texture->GetDevice(&device);
         if(!swap) CHECK(open(device.Get(),f->width,f->height));
-        if(device.Get()!=gpu.Get() || (UINT)f->width!=vp.width || (UINT)f->height!=vp.height) return E_INVALIDARG;
+        if(device.Get()!=gpu.Get()) return E_INVALIDARG;
+        if((UINT)f->width!=vp.width || (UINT)f->height!=vp.height){
+            Processor next;
+            CHECK(next.init(gpu.Get(),f->width,f->height,false));
+            CHECK(swap->ResizeBuffers(0,f->width,f->height,DXGI_FORMAT_UNKNOWN,0));
+            vp=std::move(next);
+            SetWindowPos(window,nullptr,0,0,720,32+720*f->height/f->width,SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE);
+        }
         CHECK(pump());
         ComPtr<ID3D11Texture2D> back;
         CHECK(swap->GetBuffer(0,IID_PPV_ARGS(&back)));

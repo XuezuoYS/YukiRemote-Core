@@ -14,6 +14,7 @@ unsafe extern "C" {
         height: *mut u32,
     ) -> i32;
     fn yukiCapture(source: *mut c_void, wait: u32, pts: i64, out: *mut *mut c_void) -> i32;
+    fn yukiResize(source: *mut c_void, w: u32, h: u32) -> i32;
     fn yukiEndSource(source: *mut c_void);
     fn yukiPresent(preview: *mut *mut c_void, frame: *const c_void) -> i32;
     fn yukiPump(preview: *mut c_void) -> i32;
@@ -63,6 +64,12 @@ impl Desktop {
             source: NonNull::new(raw).ok_or(Error::InvalidInput)?,
             size: (width as u16, height as u16),
         })
+    }
+    /// Change the output pool without reopening duplication. size() remains the source size.
+    pub fn resize(&mut self, w: u16, h: u16) -> Result<(), Error> {
+        // SAFETY: exclusive source. Existing frames retain their old pool via AVBufferRef.
+        status(unsafe { yukiResize(self.source.as_ptr(), w.into(), h.into()) })?;
+        Ok(())
     }
     pub fn size(&self) -> (u16, u16) {
         self.size

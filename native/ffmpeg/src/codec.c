@@ -257,3 +257,7 @@ int yukiRate(Codec *s, int bitrate) {
 }
 
 int64_t yukiPts(const AVFrame *frame) { return frame->pts; }
+void yukiDimensions(const AVFrame *frame,int *w,int *h){
+    *w=frame->width;
+    *h=frame->height;
+}

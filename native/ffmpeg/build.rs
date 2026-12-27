@@ -33,13 +33,14 @@ fn main() {
     }
     if windows {
         println!("cargo:rerun-if-changed=src/desktop.cpp");
+        println!("cargo:rerun-if-changed=src/audio.cpp");
         let mut cpp = build.clone();
-        cpp.cpp(true).file("src/desktop.cpp");
+        cpp.cpp(true).file("src/desktop.cpp").file("src/audio.cpp");
         if cpp.get_compiler().is_like_msvc() {
             cpp.flag("/std:c++17").flag("/EHsc");
         }
         cpp.compile("yukiDesktop");
-        for lib in ["d3d11", "dxgi", "user32"] {
+        for lib in ["d3d11", "dxgi", "user32", "ole32"] {
             println!("cargo:rustc-link-lib={lib}");
         }
     }
