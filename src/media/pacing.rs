@@ -136,30 +136,73 @@ impl BitrateController {
 #[cfg(feature = "ffmpeg")]
 mod adaptive {
     use super::{BitrateController, Duration, Feedback};
-    use crate::media::ffmpeg::{Codec, Error, Output, VideoConfig};
+    use crate::media::ffmpeg::{Codec, Error, GpuFrame, Output, VideoConfig};
     pub struct AdaptiveEncoder {
         codec: Codec,
         config: VideoConfig,
+        gpu: bool,
         control: BitrateController,
     }
     impl AdaptiveEncoder {
         pub fn new(config: VideoConfig, min: u32, max: u32) -> Result<Self, Error> {
+            Self::open(config, min, max, None)
+        }
+        pub fn fromSurface(
+            config: VideoConfig,
+            min: u32,
+            max: u32,
+            frame: &GpuFrame,
+        ) -> Result<Self, Error> {
+            Self::open(config, min, max, Some(frame))
+        }
+        fn open(
+            config: VideoConfig,
+            min: u32,
+            max: u32,
+            source: Option<&GpuFrame>,
+        ) -> Result<Self, Error> {
             if min < 10000 || max > 500_000_000 {
                 return Err(Error::InvalidInput);
             }
             let control =
                 BitrateController::new(min, config.bitrate, max).ok_or(Error::InvalidInput)?;
             Ok(Self {
-                codec: Codec::videoEncoder(config)?,
+                codec: Self::create(config, source)?,
+                gpu: source.is_some(),
                 config,
                 control,
             })
         }
+        fn create(config: VideoConfig, source: Option<&GpuFrame>) -> Result<Codec, Error> {
+            match source {
+                Some(frame) => Codec::surfaceEncoder(config, frame),
+                None => Codec::videoEncoder(config),
+            }
+        }
         pub fn bitrate(&self) -> u32 {
             self.config.bitrate
         }
-        /// 换码率时先创建新上下文。返回旧编码器尾包，调用方应按顺序发完。
+        /// 优先原位调码，不支持时创建新上下文。返回旧编码器尾包，调用方应按顺序发完。
         pub fn adapt(&mut self, now: Duration, feedback: Feedback) -> Result<Vec<Output>, Error> {
+            self.adjust(now, feedback, None)
+        }
+        pub fn adaptSurface(
+            &mut self,
+            now: Duration,
+            feedback: Feedback,
+            frame: &GpuFrame,
+        ) -> Result<Vec<Output>, Error> {
+            self.adjust(now, feedback, Some(frame))
+        }
+        fn adjust(
+            &mut self,
+            now: Duration,
+            feedback: Feedback,
+            source: Option<&GpuFrame>,
+        ) -> Result<Vec<Output>, Error> {
+            if source.is_some() != self.gpu {
+                return Err(Error::InvalidInput);
+            }
             let mut control = self.control.clone();
             let bitrate = control.observe(now, feedback);
             if bitrate == self.bitrate() {
@@ -170,7 +213,12 @@ mod adaptive {
                 bitrate,
                 ..self.config
             };
-            let replacement = Codec::videoEncoder(config)?;
+            if self.codec.trySetBitrate(bitrate)? {
+                self.config = config;
+                self.control = control;
+                return Ok(vec![]);
+            }
+            let replacement = Self::create(config, source)?;
             let mut old = std::mem::replace(&mut self.codec, replacement);
             self.config = config;
             self.control = control;
@@ -178,6 +226,9 @@ mod adaptive {
         }
         pub fn push(&mut self, data: &[u8], pts: i64, key: bool) -> Result<Vec<Output>, Error> {
             self.codec.push(data, pts, key)
+        }
+        pub fn pushSurface(&mut self, frame: &GpuFrame, key: bool) -> Result<Vec<Output>, Error> {
+            self.codec.pushSurface(frame, key)
         }
         pub fn finish(&mut self) -> Result<Vec<Output>, Error> {
             self.codec.finish()

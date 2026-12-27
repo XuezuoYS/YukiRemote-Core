@@ -1,7 +1,10 @@
 //! 每个连接按授权启用至多一路视频和一路 Opus。
 mod payload;
+mod reorder;
 use super::{Connection, NetworkError, Result};
 use crate::session::{Capability, SessionAccess};
+use rtc::rtcp::payload_feedbacks::picture_loss_indication::PictureLossIndication;
+use rtc::rtp_transceiver::rtp_sender::RTCPFeedback;
 use rtc::{
     media_stream::MediaStreamTrack,
     peer_connection::configuration::media_engine::{
@@ -15,6 +18,7 @@ use rtc::{
 };
 use std::sync::Arc;
 use tokio::sync::{Mutex, mpsc};
+use tokio::time::{Duration, Instant, timeout_at};
 use webrtc::{
     media_stream::{
         track_local::{TrackLocal, static_rtp::TrackLocalStaticRTP},
@@ -105,7 +109,14 @@ fn parameters(format: Option<VideoFormat>) -> (RtpCodecKind, RTCRtpCodecParamete
                 clock_rate,
                 channels,
                 sdp_fmtp_line: fmtp.into(),
-                ..Default::default()
+                rtcp_feedback: if format.is_some() {
+                    vec![RTCPFeedback {
+                        typ: "nack".into(),
+                        parameter: "pli".into(),
+                    }]
+                } else {
+                    vec![]
+                },
             },
         },
     )
@@ -142,6 +153,9 @@ struct Stream {
     ssrc: u32,
     local: Arc<TrackLocalStaticRTP>,
     sender: Option<Arc<dyn RtpSender>>,
+    lastPli: Mutex<u32>,
+    feedback: std::sync::OnceLock<(Remote, u32)>,
+    lastRequest: Mutex<Option<Instant>>,
     lastReport: Mutex<Option<u64>>,
     sequence: Mutex<u16>,
     reader: Mutex<Reader>,
@@ -150,6 +164,7 @@ struct Reader {
     incoming: mpsc::Receiver<Remote>,
     remote: Option<Remote>,
     assembly: payload::Assembly,
+    reorder: reorder::Reorder,
 }
 #[derive(Debug)]
 pub struct MediaFrame {
@@ -179,12 +194,16 @@ impl Stream {
             ssrc,
             local: Arc::new(TrackLocalStaticRTP::new(track)),
             sender: None,
+            lastPli: Mutex::new(0),
+            feedback: Default::default(),
+            lastRequest: Mutex::new(None),
             lastReport: Mutex::new(None),
             sequence: Mutex::new(rand::random()),
             reader: Mutex::new(Reader {
                 incoming,
                 remote: None,
                 assembly: Default::default(),
+                reorder: Default::default(),
             }),
         }
     }
@@ -229,17 +248,93 @@ impl Stream {
             reader.remote = reader.incoming.recv().await;
         }
         let remote = reader.remote.clone().ok_or(NetworkError::Disconnected)?;
-        while let Some(event) = remote.poll().await {
-            if let TrackRemoteEvent::OnRtpPacket(packet) = event
-                && let Some(frame) = reader.assembly.push(self.format, packet)?
+        loop {
+            if let Some((packet, lost)) = reader.reorder.pop(Instant::now()) {
+                self.feedback
+                    .get_or_init(|| (remote.clone(), packet.header.ssrc));
+                let result = reader.assembly.push(self.format, packet);
+                if lost || result.is_err() {
+                    self.request().await?;
+                }
+                if let Some(frame) = result? {
+                    return Ok(frame);
+                }
+                continue;
+            }
+            let event = if let Some(deadline) = reader.reorder.deadline() {
+                match timeout_at(deadline, remote.poll()).await {
+                    Ok(event) => event,
+                    Err(_) => continue,
+                }
+            } else {
+                remote.poll().await
+            };
+            if let TrackRemoteEvent::OnRtpPacket(packet) =
+                event.ok_or(NetworkError::Disconnected)?
             {
-                return Ok(frame);
+                if self.format.is_none() {
+                    return reader
+                        .assembly
+                        .push(None, packet)?
+                        .ok_or(NetworkError::Protocol);
+                }
+                reader.reorder.insert(Instant::now(), packet);
             }
         }
-        Err(NetworkError::Disconnected)
+    }
+    async fn request(&self) -> Result<()> {
+        let (remote, media_ssrc) = self.feedback.get().ok_or(NetworkError::TrackUnavailable)?;
+        let mut last = self.lastRequest.lock().await;
+        let now = Instant::now();
+        if last.is_some_and(|last| now - last < Duration::from_millis(250)) {
+            return Ok(());
+        }
+        remote
+            .write_rtcp(vec![Box::new(PictureLossIndication {
+                sender_ssrc: self.ssrc,
+                media_ssrc: *media_ssrc,
+            })])
+            .await?;
+        *last = Some(now);
+        Ok(())
     }
 }
 impl Connection {
+    /// 首包后，解码器丢失参考帧时也可主动请求。与自动请求共享限频。
+    pub async fn requestKeyframe(&self) -> Result<()> {
+        let track = self
+            .peer
+            .tracks
+            .video
+            .as_ref()
+            .ok_or(NetworkError::TrackUnavailable)?;
+        self.peer.untilClosed(track.request()).await
+    }
+    /// 编码前读取一次，将合并后的 PLI 传给编码器的 key 参数。
+    pub async fn takeKeyframeRequest(&self) -> Result<bool> {
+        use webrtc::peer_connection::StatsSelector;
+        let video = self
+            .peer
+            .tracks
+            .video
+            .as_ref()
+            .ok_or(NetworkError::TrackUnavailable)?;
+        let mut last = video.lastPli.lock().await;
+        let report = self
+            .peer
+            .pc
+            .get_stats(std::time::Instant::now(), StatsSelector::None)
+            .await;
+        for stream in report.outbound_rtp_streams() {
+            if stream.sent_rtp_stream_stats.rtp_stream_stats.ssrc == video.ssrc
+                && stream.pli_count != *last
+            {
+                *last = stream.pli_count;
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
     /// 每份有新视频包的 RTCP 报告只读取一次。
     pub async fn videoFeedback(
         &self,
@@ -312,5 +407,45 @@ impl Connection {
     }
     pub async fn receiveAudio(&self) -> Result<MediaFrame> {
         self.receiveMedia(&self.peer.tracks.audio).await
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::network::NetworkConfig;
+    #[tokio::test]
+    async fn lostPacketTriggersPli() -> Result<()> {
+        tokio::time::timeout(Duration::from_secs(6), async {
+            let caps = [Capability::Video];
+            let access = SessionAccess::negotiate(&caps, &caps, &caps).unwrap();
+            let config = NetworkConfig {
+                bind: vec!["127.0.0.1:0".parse().unwrap()],
+                tracks: Tracks::new(&access, Some(VideoFormat::H264), false)?,
+                ..Default::default()
+            };
+            let (caller, offer) = config.clone().offer().await?;
+            assert!(offer.0.contains("nack pli"));
+            let (callee, answer) = config.answer(offer).await?;
+            let (a, b) = tokio::try_join!(caller.connect(answer), callee.connect())?;
+            let data = [0, 0, 0, 1, 0x65, 1, 2, 3];
+            a.sendVideo(0, &data).await?;
+            b.receiveVideo().await?;
+            assert!(!a.takeKeyframeRequest().await?);
+            {
+                let mut seq = a.peer.tracks.video.as_ref().unwrap().sequence.lock().await;
+                *seq = seq.wrapping_add(1);
+            }
+            a.sendVideo(2000, &data).await?;
+            a.sendVideo(3000, &data).await?;
+            assert_eq!(b.receiveVideo().await?.timestamp, 3000);
+            while !a.takeKeyframeRequest().await? {
+                tokio::time::sleep(Duration::from_millis(10)).await
+            }
+            assert!(!a.takeKeyframeRequest().await?);
+            tokio::try_join!(a.close(), b.close())?;
+            Ok(())
+        })
+        .await
+        .expect("timed out waiting for RTCP PLI")
     }
 }

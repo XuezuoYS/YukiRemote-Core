@@ -123,3 +123,98 @@ fn qhd() -> Result<(), Error> {
     }
     Ok(())
 }
+#[test]
+#[ignore = "requires both GPUs"]
+fn gpuSurfaces() -> Result<(), Error> {
+    use yuki_remote_core::media::{AdaptiveEncoder, Feedback, ffmpeg::GpuDecoder};
+    for hardware in [Hardware::Nvidia, Hardware::Amd] {
+        for codec in [VideoCodec::H264, VideoCodec::Hevc, VideoCodec::Av1] {
+            println!("{hardware:?} {codec:?}");
+            let cfg = VideoConfig {
+                codec,
+                hardware,
+                width: 640,
+                height: 368,
+                fps: 60,
+                bitrate: 3_000_000,
+            };
+            let mut source = Codec::videoEncoder(cfg)?;
+            let mut gpu = GpuDecoder::new(codec, hardware)?;
+            let mut output = None;
+            let mut sink = Codec::videoDecoder(codec, hardware)?;
+            for i in 0..10 {
+                let mut image = vec![128; 640 * 368 * 3 / 2];
+                image[..640 * 368].fill(32 + i * 12);
+                let packet = source.push(&image, i as i64 * 1500, false)?.remove(0);
+                let surface = gpu.push(&packet.data, packet.pts)?.remove(0);
+                if output.is_none() {
+                    assert!(
+                        Codec::surfaceEncoder(VideoConfig { width: 1280, ..cfg }, &surface)
+                            .is_err()
+                    );
+                    output = Some(AdaptiveEncoder::fromSurface(
+                        cfg, 1_000_000, 6_000_000, &surface,
+                    )?);
+                }
+                if i == 5 {
+                    let enc = output.as_mut().unwrap();
+                    assert!(
+                        enc.adaptSurface(
+                            std::time::Duration::from_secs(1),
+                            Feedback {
+                                lossPermille: 60,
+                                ..Default::default()
+                            },
+                            &surface
+                        )?
+                        .is_empty()
+                    );
+                    assert_eq!(enc.bitrate(), 2_250_000);
+                }
+                let packet = output
+                    .as_mut()
+                    .unwrap()
+                    .pushSurface(&surface, false)?
+                    .remove(0);
+                drop(surface);
+                let frame = sink.push(&packet.data, packet.pts, false)?.remove(0);
+                assert_eq!(frame.pts, i as i64 * 1500);
+                assert!(frame.data[1200].abs_diff(image[1200]) < 8);
+            }
+            assert!(gpu.finish()?.is_empty());
+        }
+    }
+    Ok(())
+}
+#[test]
+#[ignore = "requires Nvidia"]
+fn dynamicRate() -> Result<(), Error> {
+    for codec in [VideoCodec::H264, VideoCodec::Hevc, VideoCodec::Av1] {
+        let mut encoder = Codec::videoEncoder(VideoConfig {
+            codec,
+            hardware: Hardware::Nvidia,
+            width: 640,
+            height: 368,
+            fps: 60,
+            bitrate: 12_000_000,
+        })?;
+        let mut data = vec![128u8; 640 * 368 * 3 / 2];
+        let mut totals = [0; 3];
+        for i in 0..108 {
+            if i == 36 || i == 72 {
+                assert!(encoder.trySetBitrate(if i == 36 { 3_000_000 } else { 12_000_000 })?)
+            }
+            for (j, x) in data[..640 * 368].iter_mut().enumerate() {
+                *x = ((j * 1871 + i * 733) ^ (j >> 3) ^ ((j * i) >> 6)) as u8;
+            }
+            let p = encoder.push(&data, i as i64 * 1500, false)?.remove(0);
+            assert_eq!(p.pts, i as i64 * 1500);
+            if i % 36 >= 6 {
+                totals[i / 36] += p.data.len();
+            }
+        }
+        println!("{codec:?} {totals:?}");
+        assert!(totals[1] * 2 < totals[0].min(totals[2]));
+    }
+    Ok(())
+}

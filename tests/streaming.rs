@@ -99,8 +99,28 @@ async fn hardwareTracks() -> Result {
                         );
                         assert_eq!(enc.bitrate(), 4_500_000);
                     }
-                    let packet = enc.push(&image, i as i64 * 1000, false)?.remove(0);
-                    if i == 2 {
+                    if i == 3 {
+                        b.requestKeyframe().await?;
+                    }
+                    let key = if i == 3 {
+                        timeout(Duration::from_secs(2), async {
+                            loop {
+                                if a.takeKeyframeRequest().await? {
+                                    break Ok::<_, NetworkError>(true);
+                                }
+                                tokio::time::sleep(Duration::from_millis(5)).await;
+                            }
+                        })
+                        .await??
+                    } else {
+                        a.takeKeyframeRequest().await?
+                    };
+                    let packet = enc.push(&image, i as i64 * 1000, key)?.remove(0);
+                    if i == 3 {
+                        assert!(packet.key);
+                        dec = Codec::videoDecoder(codec, hardware)?;
+                    }
+                    if i == 2 && hardware == Hardware::Amd {
                         assert!(packet.key);
                     }
                     a.sendVideo(packet.pts as u32, &packet.data).await?;

@@ -57,7 +57,12 @@ unsafe extern "C" {
         height: c_int,
         fps: c_int,
         bitrate: c_int,
+        source: *const c_void,
     ) -> c_int;
+    fn yukiSurface(ctx: *mut c_void, out: *mut *mut c_void) -> c_int;
+    fn yukiRelease(frame: *mut c_void);
+    fn yukiSubmitSurface(ctx: *mut c_void, frame: *const c_void, key: c_int) -> c_int;
+    fn yukiRate(ctx: *mut c_void, bitrate: c_int) -> c_int;
     fn yukiSend(ctx: *mut c_void, data: *const u8, size: c_int, pts: i64, key: c_int) -> c_int;
     fn yukiReceive(ctx: *mut c_void, out: *mut RawOutput) -> c_int;
     fn yukiClose(ctx: *mut c_void);
@@ -106,6 +111,12 @@ pub struct Codec {
 }
 impl Codec {
     pub fn videoEncoder(cfg: VideoConfig) -> Result<Self, Error> {
+        Self::encoder(cfg, None)
+    }
+    pub fn surfaceEncoder(cfg: VideoConfig, source: &GpuFrame) -> Result<Self, Error> {
+        Self::encoder(cfg, Some(source))
+    }
+    fn encoder(cfg: VideoConfig, source: Option<&GpuFrame>) -> Result<Self, Error> {
         if !(2..=8192).contains(&cfg.width)
             || !(2..=8192).contains(&cfg.height)
             || !cfg.width.is_multiple_of(2)
@@ -128,19 +139,20 @@ impl Codec {
                 cfg.fps as i32,
                 cfg.bitrate as i32,
             ],
+            source,
         )
     }
     pub fn videoDecoder(codec: VideoCodec, hardware: Hardware) -> Result<Self, Error> {
-        Self::open(codec as i32, hardware, false, [0; 4])
+        Self::open(codec as i32, hardware, false, [0; 4], None)
     }
     pub fn opusEncoder(bitrate: u32) -> Result<Self, Error> {
         if !(6000..=510000).contains(&bitrate) {
             return Err(Error::InvalidInput);
         }
-        Self::open(3, Hardware::Nvidia, true, [0, 0, 0, bitrate as i32])
+        Self::open(3, Hardware::Nvidia, true, [0, 0, 0, bitrate as i32], None)
     }
     pub fn opusDecoder() -> Result<Self, Error> {
-        Self::open(3, Hardware::Nvidia, false, [0; 4])
+        Self::open(3, Hardware::Nvidia, false, [0; 4], None)
     }
 
     fn open(
@@ -148,6 +160,7 @@ impl Codec {
         hardware: Hardware,
         encode: bool,
         [width, height, fps, bitrate]: [i32; 4],
+        source: Option<&GpuFrame>,
     ) -> Result<Self, Error> {
         let mut ptr = std::ptr::null_mut();
         // SAFETY: yukiOpen returns a unique owned context only on success.
@@ -161,6 +174,7 @@ impl Codec {
                 height,
                 fps,
                 bitrate,
+                source.map_or(std::ptr::null(), |f| f.0.as_ptr()),
             )
         })?;
         Ok(Self {
@@ -187,6 +201,28 @@ impl Codec {
         // SAFETY: the slice remains alive for the call. Null is exclusively the flush sentinel.
         check(unsafe { yukiSend(self.ctx.as_ptr(), ptr, len, pts, key as i32) })?;
         self.finished = data.is_none();
+        self.drain()
+    }
+    /// Returns false when a replacement encoder is required.
+    pub fn trySetBitrate(&mut self, bitrate: u32) -> Result<bool, Error> {
+        if self.finished {
+            return Err(Error::Finished);
+        }
+        if !(10000..=500_000_000).contains(&bitrate) {
+            return Err(Error::InvalidInput);
+        }
+        // SAFETY: exclusive live codec, validated integer.
+        Ok(check(unsafe { yukiRate(self.ctx.as_ptr(), bitrate as i32) })? != 0)
+    }
+    pub fn pushSurface(&mut self, frame: &GpuFrame, key: bool) -> Result<Vec<Output>, Error> {
+        if self.finished {
+            return Err(Error::Finished);
+        }
+        // SAFETY: both objects are live and the adapter retains its own frame reference.
+        check(unsafe { yukiSubmitSurface(self.ctx.as_ptr(), frame.0.as_ptr(), key as i32) })?;
+        self.drain()
+    }
+    fn drain(&mut self) -> Result<Vec<Output>, Error> {
         let mut outputs = Vec::new();
         loop {
             let mut raw = RawOutput::default();
@@ -214,5 +250,48 @@ impl Drop for Codec {
     fn drop(&mut self) {
         // SAFETY: the context was allocated by yukiOpen and is not shared.
         unsafe { yukiClose(self.ctx.as_ptr()) }
+    }
+}
+
+/// Owned decoder surface. Release promptly to avoid exhausting the hardware pool.
+pub struct GpuFrame(NonNull<c_void>);
+impl Drop for GpuFrame {
+    fn drop(&mut self) {
+        // SAFETY: sole owner of the cloned AVFrame.
+        unsafe { yukiRelease(self.0.as_ptr()) }
+    }
+}
+pub struct GpuDecoder(Codec);
+impl GpuDecoder {
+    pub fn new(codec: VideoCodec, hardware: Hardware) -> Result<Self, Error> {
+        Codec::videoDecoder(codec, hardware).map(Self)
+    }
+    pub fn push(&mut self, data: &[u8], pts: i64) -> Result<Vec<GpuFrame>, Error> {
+        if data.is_empty() || data.len() > 128 * 1024 * 1024 || pts == i64::MIN {
+            return Err(Error::InvalidInput);
+        }
+        self.submit(Some(data), pts)
+    }
+    pub fn finish(&mut self) -> Result<Vec<GpuFrame>, Error> {
+        self.submit(None, 0)
+    }
+    fn submit(&mut self, data: Option<&[u8]>, pts: i64) -> Result<Vec<GpuFrame>, Error> {
+        if self.0.finished {
+            return Err(Error::Finished);
+        }
+        let ctx = self.0.ctx.as_ptr();
+        let (p, n) = data.map_or((std::ptr::null(), 0), |d| (d.as_ptr(), d.len() as i32));
+        // SAFETY: borrowed bytes are copied synchronously, null flushes the decoder.
+        check(unsafe { yukiSend(ctx, p, n, pts, 0) })?;
+        self.0.finished = data.is_none();
+        let mut frames = vec![];
+        loop {
+            let mut ptr = std::ptr::null_mut();
+            // SAFETY: success transfers exactly one owned AVFrame to the caller.
+            if check(unsafe { yukiSurface(ctx, &mut ptr) })? == 0 {
+                return Ok(frames);
+            }
+            frames.push(GpuFrame(NonNull::new(ptr).ok_or(Error::InvalidInput)?));
+        }
     }
 }

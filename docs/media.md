@@ -21,15 +21,26 @@ cargo build --locked --features ffmpeg,streaming
 1. 双方先协商能力和同一种视频格式。用 `Tracks::new(&access, video, audio)` 设置 `NetworkConfig.tracks` 后再发起或应答。默认关闭。重连时重新授权并重建编解码器和反馈状态。
 2. 采集方用单调时钟记录采集时间。把原始帧送入 `FrameScheduler::offer`，定期用 `update` 提交各阶段可持续上限，用 `take` 取未过期的新帧。降帧立即生效，恢复时每秒最多增加 5 FPS。避免积压，也不补重复帧。
 3. 在独立媒体线程上创建并使用同步的 `Codec` 或 `AdaptiveEncoder`。每次 push 可能返回零到多个结果，依次发送。结束时用 finish 排空。音频和视频分开收发，避免阻塞控制消息。
-4. `sendVideo` 和 `sendAudio` 每次提交一个完整编码单元。RTP 时间戳取同一采集时间轴换算后的低 32 位，接收端按轨道处理回绕。视频丢包时放弃不完整帧。当前没有重排缓冲或自动请求关键帧，持续损坏时需等下一关键帧。
-5. 发送端定期调用 `videoFeedback(queue)`，传入实测排队时长。有新 RTCP 报告时将结果交给 `AdaptiveEncoder::adapt`，按丢包、排队和相对基线的 ICE 往返延迟调整目标。没有新报告就维持原值。换码率会短暂并存两个编码器，先发送返回的尾包再送新关键帧。新上下文创建失败时保留原编码器。
+4. `sendVideo` 和 `sendAudio` 每次提交一个完整编码单元。RTP 时间戳取同一采集时间轴换算后的低 32 位，接收端按轨道处理回绕。每个连接按轨道持续读取，视频重排和丢包检测由 `receiveVideo` 驱动。
+5. 发送端定期调用 `videoFeedback(queue)`，传入实测排队时长。有新 RTCP 报告时将结果交给 `AdaptiveEncoder::adapt`，按丢包、排队和相对基线的 ICE 往返延迟调整目标。没有新报告就维持原值。`adapt` 返回的尾包要在下一帧前发完。
 
 | 轨道 | 原始输入 | 编码单元 | 时钟 |
 | --- | --- | --- | --- |
 | 视频 | 紧密排列的 8 位 NV12，宽高为偶数 | H.264 或 HEVC Annex B，AV1 低开销 OBU，上限 8 MiB | 90 kHz |
 | 音频 | 双声道交错 S16，每声道 960 个样本 | Opus，20 ms，最多 1275 字节 | 48 kHz |
 
-Windows 的 NVIDIA 路径使用 NVENC 和 CUDA，AMD 使用 AMF 和 D3D11VA。为避免部分驱动改变画面尺寸，AMD AV1 暂要求宽为 64 的倍数、高为 16 的倍数。1920×1080 可协商 HEVC 或 H.264。没有可用设备时返回错误，不自动切换软解。当前会在主存和显存之间复制画面。
+Windows 的 NVIDIA 路径使用 NVENC 和 CUDA，AMD 使用 AMF 和 D3D11VA。为避免部分驱动改变画面尺寸，AMD AV1 暂要求宽为 64 的倍数、高为 16 的倍数。1920×1080 可协商 HEVC 或 H.264。没有可用设备时返回错误，不自动切换软解。
+## GPU 帧和调码
+
+- 主存输入使用 `Codec::videoEncoder` 或 `AdaptiveEncoder::new`。硬解后要直接转码时，用 `GpuDecoder::push` 取得 `GpuFrame`。首帧用于创建 `Codec::surfaceEncoder` 或 `AdaptiveEncoder::fromSurface`，随后将首帧和后续帧都交给 `pushSurface`。结束时依次排空解码器和编码器。
+- 表面直传要求同一硬件帧池、NV12 和相同画面尺寸。提交后尽快释放帧，避免耗尽解码表面。解码器或帧池更换后重建编码器。此路径不把原始像素下载到主存，仍有压缩包复制，也不保证驱动内部完全没有设备间复制。桌面采集和显示尚未接入。
+- 表面调码使用 `adaptSurface` 并传入当前帧，随后仍要提交该帧。NVENC 在同一编码上下文更新目标，实际码率随画面复杂度变化。AMF 先尝试创建新编码器，成功后切换并排空旧编码器，短时间内需要两份编码资源。创建失败时原编码器仍可用。
+
+## 视频丢包恢复
+
+首包建立序号基准。正常到达的包立即组帧。缺包时最多等待 6 ms，窗口上限 64 包，忽略重复包和已经跳过的迟到包。超时或超窗后跳过缺口，放弃受影响的帧，自动发送 RTCP PLI。解码器丢失参考帧时也可调用 `requestKeyframe`。两种请求共用 250 ms 的最短间隔。
+
+发送端在准备好下一帧时调用 `takeKeyframeRequest`，把返回值传给 `push` 或 `pushSurface` 的 key 参数。多个未处理请求合并一次。若读取后丢弃源帧，调用方应保留请求到下一次实际编码。
 
 ## 验证
 

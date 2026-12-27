@@ -12,7 +12,7 @@ typedef struct {
     AVCodecContext *ctx;
     AVPacket *packet;
     AVFrame *frame, *download;
-    int encode, audio;
+    int encode, audio, amd;
     uint8_t *pixels;
     unsigned capacity;
 } Codec;
@@ -54,7 +54,7 @@ static int openHardware(AVCodecContext *ctx, int amd) {
     return result;
 }
 
-int yukiOpen(Codec **out, int format, int amd, int encode, int width, int height, int fps, int bitrate) {
+int yukiOpen(Codec **out, int format, int amd, int encode, int width, int height, int fps, int bitrate, const AVFrame *source) {
     static const char *names[][3] = {
         {"h264","h264_nvenc","h264_amf"},
         {"hevc","hevc_nvenc","hevc_amf"},
@@ -68,6 +68,7 @@ int yukiOpen(Codec **out, int format, int amd, int encode, int width, int height
     Codec *s=av_mallocz(sizeof(*s));
     if (!s) return AVERROR(ENOMEM);
     s->encode=encode;
+    s->amd=amd;
     s->audio=format==3;
     s->packet=av_packet_alloc();
     s->frame=av_frame_alloc();
@@ -92,6 +93,17 @@ int yukiOpen(Codec **out, int format, int amd, int encode, int width, int height
         ctx->width=width;
         ctx->height=height;
         ctx->pix_fmt=AV_PIX_FMT_NV12;
+        if (source) {
+            result=AVERROR(EINVAL);
+            if (!source->hw_frames_ctx || source->width!=width || source->height!=height ||
+                source->format!=(amd ? AV_PIX_FMT_D3D11 : AV_PIX_FMT_CUDA)) goto fail;
+            AVHWFramesContext *frames=(AVHWFramesContext *)source->hw_frames_ctx->data;
+            if (frames->sw_format!=AV_PIX_FMT_NV12) goto fail;
+            ctx->pix_fmt=source->format;
+            ctx->hw_frames_ctx=av_buffer_ref(source->hw_frames_ctx);
+            result=AVERROR(ENOMEM);
+            if (!ctx->hw_frames_ctx) goto fail;
+        }
         ctx->framerate=(AVRational){fps,1};
         ctx->gop_size=fps*2;
         ctx->max_b_frames=0;
@@ -101,6 +113,7 @@ int yukiOpen(Codec **out, int format, int amd, int encode, int width, int height
         if (amd) {
             SET_OPTION("usage", "ultralowlatency");
             SET_OPTION("quality", "speed");
+            SET_OPTION("forced_idr", "1");
         } else {
             SET_OPTION("preset", "p2");
             SET_OPTION("tune", "ull");
@@ -137,6 +150,7 @@ int yukiSend(Codec *s, const uint8_t *data, int size, int64_t pts, int key) {
         s->packet->pts=s->packet->dts=pts;
         return avcodec_send_packet(ctx,s->packet);
     }
+    if (ctx->hw_frames_ctx) return AVERROR(EINVAL);
     AVFrame *f=s->frame;
     av_frame_unref(f);
     f->pts=pts;
@@ -200,5 +214,41 @@ int yukiReceive(Codec *s,Output *out) {
             out->size=result;
         }
     }
+    return 1;
+}
+
+// Keep decoder surfaces ref-counted. No av_hwframe_transfer_data on this path.
+int yukiSurface(Codec *s, AVFrame **out) {
+    if (s->encode || s->audio) return AVERROR(EINVAL);
+    int rc=avcodec_receive_frame(s->ctx,s->frame);
+    if (rc==AVERROR(EAGAIN) || rc==AVERROR_EOF) return 0;
+    if (rc<0) return rc;
+    if (!s->frame->hw_frames_ctx) return AVERROR(EINVAL);
+    *out=av_frame_clone(s->frame);
+    return *out ? 1 : AVERROR(ENOMEM);
+}
+
+void yukiRelease(AVFrame *frame) { av_frame_free(&frame); }
+
+int yukiSubmitSurface(Codec *s, const AVFrame *frame, int key) {
+    AVCodecContext *ctx=s->ctx;
+    if (!s->encode || !ctx->hw_frames_ctx || !frame->hw_frames_ctx ||
+        ctx->hw_frames_ctx->data!=frame->hw_frames_ctx->data ||
+        ctx->width!=frame->width || ctx->height!=frame->height ||
+        frame->format!=ctx->pix_fmt) return AVERROR(EINVAL);
+    av_frame_unref(s->frame);
+    int rc=av_frame_ref(s->frame,frame);
+    if (rc<0) return rc;
+    s->frame->pict_type=key ? AV_PICTURE_TYPE_I : AV_PICTURE_TYPE_NONE;
+    s->frame->flags &= ~AV_FRAME_FLAG_KEY;
+    return avcodec_send_frame(ctx,s->frame);
+}
+
+// NVENC checks these fields on the next submission. AMF needs a new context.
+int yukiRate(Codec *s, int bitrate) {
+    if (!s->encode || s->audio) return AVERROR(EINVAL);
+    if (s->amd) return 0;
+    s->ctx->bit_rate=s->ctx->rc_max_rate=bitrate;
+    s->ctx->rc_buffer_size=bitrate/s->ctx->framerate.num*2;
     return 1;
 }
