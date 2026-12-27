@@ -19,6 +19,7 @@ mod desktop {
     use tokio::{net::UdpSocket, task::spawn_blocking, time::sleep};
     use yuki_remote_core::{
         media::{
+            PlaybackMode,
             ffmpeg::{Hardware, VideoCodec, VideoConfig},
             windows::{
                 Run, Source, Target,
@@ -115,6 +116,15 @@ mod desktop {
             Source::Pattern
         };
         let weak = has("--weak");
+        let mode = match args
+            .iter()
+            .find_map(|s| s.strip_prefix("--mode="))
+            .unwrap_or("cinema")
+        {
+            "game" => PlaybackMode::Game,
+            "cinema" => PlaybackMode::Cinema,
+            _ => return Err("choose --mode=game or --mode=cinema".into()),
+        };
         let seconds = args
             .iter()
             .find_map(|s| s.strip_prefix("--seconds="))
@@ -222,7 +232,14 @@ mod desktop {
         });
         let play = spawn_blocking(move || {
             audio
-                .then(|| playbackRun.playAudio(&audioRx, AudioSink::SilentProbe, &playbackClock))
+                .then(|| {
+                    playbackRun.playAudioWithMode(
+                        &audioRx,
+                        AudioSink::SilentProbe,
+                        &playbackClock,
+                        mode,
+                    )
+                })
                 .transpose()
         });
         let send = spawn_blocking(move || {
@@ -268,11 +285,15 @@ mod desktop {
         });
         let render = spawn_blocking(move || {
             let mut samples = vec![];
-            let stats =
-                run.renderSynced(&client, audio.then_some(clock.as_ref()), |pts, now| {
+            let stats = run.renderWithMode(
+                &client,
+                audio.then_some(clock.as_ref()),
+                mode,
+                |pts, now| {
                     let time = now.duration_since(epoch).as_secs_f64();
                     samples.push((pts as f64 / 90000., time));
-                })?;
+                },
+            )?;
             Ok::<_, Box<dyn std::error::Error + Send + Sync>>((stats, samples))
         });
         let (sent, received, sound, play) = tokio::join!(send, render, sound, play);
@@ -285,7 +306,7 @@ mod desktop {
             }
         }
         let sent = sent??;
-        println!("weak={weak} {sent:?}");
+        println!("mode={mode:?} weak={weak} {sent:?}");
         let (stats, samples) = received??;
         println!("{stats:?}");
         if audio {
@@ -308,7 +329,46 @@ mod desktop {
         if latency.is_empty() {
             return Err("no steady-state presents".into());
         }
+        let first = samples.first().unwrap();
+        println!(
+            "first present {:.2} ms, first frame latency {:.2} ms",
+            first.1 * 1000.,
+            (first.1 - first.0) * 1000.
+        );
         latency.sort_by(f64::total_cmp);
+        let mut peakGap = 0f64;
+        let period = (seconds / 4).clamp(1, 30) as f64;
+        for pair in samples.windows(2) {
+            let (pts, now) = pair[1];
+            if pts < 1. {
+                continue;
+            }
+            let gap = (now - pair[0].1) * 1000.;
+            peakGap = peakGap.max(gap);
+        }
+        println!(
+            "max present gap {peakGap:.2} ms, peak latency {:.2} ms",
+            latency.last().unwrap()
+        );
+        if vary {
+            for slot in 1..=(seconds as f64 / period).ceil() as u64 - 1 {
+                let at = slot as f64 * period;
+                let mut gap: Option<f64> = None;
+                let mut peak = 0f64;
+                for pair in samples.windows(2) {
+                    let (pts, now) = pair[1];
+                    if pts >= at && pts < at + 1. {
+                        gap = Some(gap.unwrap_or_default().max((now - pair[0].1) * 1000.));
+                        peak = peak.max((now - pts) * 1000.);
+                    }
+                }
+                if let Some(gap) = gap {
+                    println!("switch t={at:.0} gap={gap:.2} ms latency={peak:.2} ms");
+                } else {
+                    println!("switch t={at:.0} no present pair in window");
+                }
+            }
+        }
         let fps = samples
             .iter()
             .filter(|(_, t)| *t >= 1. && *t < seconds as f64)

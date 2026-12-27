@@ -22,8 +22,8 @@ fn movingD3d11Pattern() -> Result<(), Error> {
             bitrate: 32_000_000,
         };
         let mut source = Desktop::pattern(hardware, cfg.width, cfg.height)?;
+        let mut enc = source.encoder(cfg)?;
         let first = source.capture(0, 0)?.unwrap();
-        let mut enc = Codec::surfaceEncoder(cfg, &first)?;
         let mut dec = Codec::videoDecoder(cfg.codec, hardware)?;
         let mut packets = vec![];
         for frame in [first, source.capture(0, 1000)?.unwrap()] {

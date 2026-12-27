@@ -117,6 +117,7 @@ int yukiOpen(Codec **out, int format, int amd, int mode, int width, int height, 
             SET_OPTION("usage", "ultralowlatency");
             SET_OPTION("quality", "speed");
             SET_OPTION("forced_idr", "1");
+            SET_OPTION("async_depth", "1");
         } else {
             SET_OPTION("preset", "p2");
             SET_OPTION("tune", "ull");
@@ -261,3 +262,11 @@ void yukiDimensions(const AVFrame *frame,int *w,int *h){
     *w=frame->width;
     *h=frame->height;
 }
+#ifdef _WIN32
+// Borrowed for preview initialization only.
+void *yukiVideoDevice(Codec *s){
+    if(s->encode || s->audio || !s->ctx->hw_device_ctx) return NULL;
+    AVHWDeviceContext *hw=(AVHWDeviceContext *)s->ctx->hw_device_ctx->data;
+    return hw->type==AV_HWDEVICE_TYPE_D3D11VA ? hw->hwctx : NULL;
+}
+#endif

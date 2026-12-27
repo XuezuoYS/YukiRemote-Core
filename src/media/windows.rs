@@ -1,7 +1,7 @@
 //! Windows desktop pipeline. Call the synchronous loops on separate Tokio blocking workers.
 pub mod audio;
 use super::{
-    AdaptiveEncoder,
+    AdaptiveEncoder, PlaybackMode,
     ffmpeg::{
         GpuDecoder, Output, VideoConfig,
         desktop::{Desktop, Preview},
@@ -64,6 +64,7 @@ impl Target {
 #[derive(Default, Debug)]
 pub struct SendStats {
     pub switches: u64,
+    pub maxSwitchUs: u64,
     pub size: (u16, u16),
     pub captured: u64,
     pub encoded: u64,
@@ -146,13 +147,46 @@ impl Run {
         let mut encoder: Option<AdaptiveEncoder> = None;
         let mut applied: Option<Target> = None;
         let mut pool = desktop.size();
-        let mut poolChanged = false;
+
         let mut next = self.epoch;
         let end = self.epoch + self.duration;
         let mut feedback = self.epoch;
 
-        let mut queue = Duration::ZERO;
         while Instant::now() < end {
+            // Use the interval before the next capture for pool/encoder work.
+            let setup = Instant::now();
+            let desired =
+                target(setup.saturating_duration_since(self.epoch), &stats).fit(desktop.size())?;
+            let step = Duration::from_nanos(1_000_000_000 / desired.fps as u64);
+            let changed = applied != Some(desired);
+            let rebuild = changed
+                && (config.hardware == super::ffmpeg::Hardware::Amd
+                    || applied.is_none_or(|old| {
+                        (old.width, old.height, old.fps)
+                            != (desired.width, desired.height, desired.fps)
+                    }));
+            if rebuild {
+                if pool != (desired.width, desired.height) {
+                    desktop.resize(desired.width, desired.height)?;
+                    pool = (desired.width, desired.height);
+                }
+                config.width = desired.width;
+                config.height = desired.height;
+                config.fps = desired.fps;
+                config.bitrate = desired.bitrate;
+                let replacement = AdaptiveEncoder::fromDesktopPool(config, &desktop)?;
+                if let Some(mut old) = encoder.replace(replacement) {
+                    transmit(&rt, peer, old.finish()?, &mut stats)?;
+                }
+                if applied.is_some() {
+                    stats.maxSwitchUs = stats.maxSwitchUs.max(setup.elapsed().as_micros() as u64);
+                    stats.switches += 1;
+                }
+                applied = Some(desired);
+                stats.size = pool;
+                stats.bitrate = desired.bitrate;
+                feedback = next + Duration::from_millis(500);
+            }
             if let Some(delay) = next.checked_duration_since(Instant::now()) {
                 std::thread::sleep(delay)
             }
@@ -161,13 +195,6 @@ impl Run {
                 break;
             }
             let elapsed = now.saturating_duration_since(self.epoch);
-            let desired = target(elapsed, &stats).fit(desktop.size())?;
-            let step = Duration::from_nanos(1_000_000_000 / desired.fps as u64);
-            if pool != (desired.width, desired.height) {
-                desktop.resize(desired.width, desired.height)?;
-                pool = (desired.width, desired.height);
-                poolChanged = true;
-            }
             let pts = (elapsed.as_nanos() * 90000 / 1_000_000_000) as i64;
             let Some(frame) = desktop.capture(5, pts)? else {
                 continue;
@@ -178,46 +205,32 @@ impl Run {
             } else {
                 next + step
             };
-            if poolChanged || applied != Some(desired) {
-                let rebuild = poolChanged
-                    || applied.is_none_or(|old| {
-                        (old.width, old.height, old.fps)
-                            != (desired.width, desired.height, desired.fps)
-                    });
-                if rebuild {
-                    config.width = desired.width;
-                    config.height = desired.height;
-                    config.fps = desired.fps;
-                    config.bitrate = desired.bitrate;
-                    let replacement = AdaptiveEncoder::fromSurface(
-                        config,
-                        config.bitrate.min(4_000_000),
-                        config.bitrate,
-                        &frame,
-                    )?;
-                    if let Some(mut old) = encoder.replace(replacement) {
-                        transmit(&rt, peer, old.finish()?, &mut stats)?
-                    }
-                } else if let Some(enc) = &mut encoder {
-                    transmit(
-                        &rt,
-                        peer,
-                        enc.retargetSurface(desired.bitrate, &frame)?,
-                        &mut stats,
-                    )?;
-                }
-                if applied.is_some() {
-                    stats.switches += 1
-                }
-                stats.size = pool;
+            if changed && !rebuild {
+                let switch = Instant::now();
+                let enc = encoder.as_mut().unwrap();
+                transmit(
+                    &rt,
+                    peer,
+                    enc.retargetSurface(desired.bitrate, &frame)?,
+                    &mut stats,
+                )?;
+                stats.maxSwitchUs = stats.maxSwitchUs.max(switch.elapsed().as_micros() as u64);
+                stats.switches += 1;
                 stats.bitrate = desired.bitrate;
                 applied = Some(desired);
-                poolChanged = false;
                 feedback = now + Duration::from_millis(500);
             }
             let enc = encoder.as_mut().unwrap();
+            let pending = rt.block_on(peer.takeKeyframeRequest())?;
+            if pending {
+                stats.requests += 1;
+            }
+            let packets = enc.pushSurface(&frame, pending)?;
+            let start = Instant::now();
+            transmit(&rt, peer, packets, &mut stats)?;
+            // Let feedback affect the next frame so AMF setup cannot hold this packet.
             if now >= feedback {
-                if let Some(report) = rt.block_on(peer.videoFeedback(queue))? {
+                if let Some(report) = rt.block_on(peer.videoFeedback(start.elapsed()))? {
                     transmit(
                         &rt,
                         peer,
@@ -228,16 +241,6 @@ impl Run {
                 }
                 feedback = now + Duration::from_millis(250);
             }
-            let pending = rt.block_on(peer.takeKeyframeRequest())?;
-            if pending {
-                stats.requests += 1;
-            }
-            let packets = enc.pushSurface(&frame, pending)?;
-
-            drop(frame);
-            let start = Instant::now();
-            transmit(&rt, peer, packets, &mut stats)?;
-            queue = start.elapsed();
         }
         if let Some(mut enc) = encoder {
             transmit(&rt, peer, enc.finish()?, &mut stats)?
@@ -256,6 +259,15 @@ impl Run {
         &self,
         peer: &Connection,
         clock: Option<&AudioClock>,
+        onPresent: impl FnMut(u32, Instant),
+    ) -> Result<RenderStats> {
+        self.renderWithMode(peer, clock, PlaybackMode::Cinema, onPresent)
+    }
+    pub fn renderWithMode(
+        &self,
+        peer: &Connection,
+        clock: Option<&AudioClock>,
+        mode: PlaybackMode,
         mut onPresent: impl FnMut(u32, Instant),
     ) -> Result<RenderStats> {
         if peer.videoFormat() != Some(self.config.codec.into()) {
@@ -263,7 +275,7 @@ impl Run {
         }
         let rt = Handle::try_current()?;
         let mut decoder = GpuDecoder::d3d11(self.config.codec, self.config.hardware)?;
-        let mut preview = Preview::default();
+        let mut preview = Preview::prepare(&decoder, self.config.width, self.config.height)?;
         let mut stats = RenderStats::default();
         let end = self.epoch + self.duration + Duration::from_millis(500);
         let mut last = None;
@@ -286,15 +298,12 @@ impl Run {
             }
             last = Some(timestamp);
             let due = clock.and_then(|c| c.videoDue(timestamp, Instant::now()));
-            if let Some(at) = due {
-                let now = Instant::now();
-                if now.saturating_duration_since(at) > Duration::from_millis(90) {
-                    stats.syncDrops += 1;
-                    return Ok(());
-                }
-                if let Some(delay) = at.checked_duration_since(now) {
-                    std::thread::sleep(delay.min(Duration::from_millis(80)))
-                }
+            let Some(delay) = mode.videoWait(Instant::now(), due) else {
+                stats.syncDrops += 1;
+                return Ok(());
+            };
+            if !delay.is_zero() {
+                std::thread::sleep(delay);
             }
             if preview.present(&surface)? {
                 if let Some(at) = due {
@@ -355,6 +364,7 @@ impl Run {
                     waiting = self.config.codec == super::ffmpeg::VideoCodec::H264;
                     rt.block_on(peer.requestKeyframe())?;
                     decoder = GpuDecoder::d3d11(self.config.codec, self.config.hardware)?;
+                    preview = Preview::default();
                 }
             }
         }

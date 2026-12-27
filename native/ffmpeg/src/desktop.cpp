@@ -199,6 +199,21 @@ extern "C" HRESULT yukiCapture(Source *s,UINT wait,int64_t pts,AVFrame **out){
 extern "C" HRESULT yukiResize(Source *s,UINT w,UINT h){
     return s->resize(s->vp.width,s->vp.height,w,h);
 }
+// Encoder setup only needs the pool and its format, not a captured desktop.
+extern "C" HRESULT yukiPoolFrame(Source *s,AVFrame **out){
+    AVFrame *f=av_frame_alloc();
+    if(!f) return E_OUTOFMEMORY;
+    auto *frames=(AVHWFramesContext*)s->pool->data;
+    f->hw_frames_ctx=av_buffer_ref(s->pool);
+    if(!f->hw_frames_ctx){av_frame_free(&f);return E_OUTOFMEMORY;}
+    f->width=frames->width;
+    f->height=frames->height;
+    f->format=frames->format;
+    f->colorspace=AVCOL_SPC_BT709;
+    f->color_range=AVCOL_RANGE_MPEG;
+    *out=f;
+    return S_OK;
+}
 extern "C" void yukiEndSource(Source *s){delete s;}
 
 struct Preview{
@@ -263,6 +278,21 @@ struct Preview{
         return swap->Present(0,0);
     }
 };
+extern "C" HRESULT yukiPrepare(Preview **out,AVD3D11VADeviceContext *hw,UINT width,UINT height){
+    if(!hw || width<2 || height<2 || width>8192 || height>8192) return E_INVALIDARG;
+    std::unique_ptr<Preview> p(new(std::nothrow) Preview());
+    if(!p) return E_OUTOFMEMORY;
+    CHECK(p->open(hw->device,width,height));
+    ComPtr<ID3D11Texture2D> back;
+    ComPtr<ID3D11RenderTargetView> view;
+    CHECK(p->swap->GetBuffer(0,IID_PPV_ARGS(&back)));
+    CHECK(hw->device->CreateRenderTargetView(back.Get(),nullptr,&view));
+    const float black[]={0,0,0,1};
+    hw->device_context->ClearRenderTargetView(view.Get(),black);
+    CHECK(p->swap->Present(0,0));
+    *out=p.release();
+    return S_OK;
+}
 extern "C" HRESULT yukiPresent(Preview **preview,const AVFrame *frame){
     if(!*preview) *preview=new(std::nothrow) Preview();
     if(!*preview) return E_OUTOFMEMORY;

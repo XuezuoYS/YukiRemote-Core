@@ -1,5 +1,6 @@
 //! Stereo Opus over a separate WebRTC track. Both send clocks start at Run::epoch.
 use super::{Result, Run};
+use crate::media::PlaybackMode;
 use crate::{
     media::ffmpeg::{
         Codec,
@@ -153,6 +154,15 @@ impl Run {
         sink: AudioSink,
         clock: &AudioClock,
     ) -> Result<AudioStats> {
+        self.playAudioWithMode(peer, sink, clock, PlaybackMode::Cinema)
+    }
+    pub fn playAudioWithMode(
+        &self,
+        peer: &Connection,
+        sink: AudioSink,
+        clock: &AudioClock,
+        mode: PlaybackMode,
+    ) -> Result<AudioStats> {
         if !peer.audioEnabled() {
             return Err(NetworkError::AccessDenied.into());
         }
@@ -190,7 +200,7 @@ impl Run {
                     }
                     if next.is_none() {
                         next = Some(pts);
-                        due = Instant::now() + Duration::from_millis(12);
+                        due = Instant::now() + mode.audioBuffer();
                     }
                     queue.insert(pts, frame.data);
                 }

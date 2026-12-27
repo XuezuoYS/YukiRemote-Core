@@ -1,5 +1,5 @@
 //! Thread-affine Windows capture and presentation. No desktop is accessed on import.
-use super::{Error, GpuFrame, Hardware};
+use super::{Codec, Error, GpuDecoder, GpuFrame, Hardware, VideoConfig};
 use std::{
     ffi::c_void,
     ptr::{self, NonNull},
@@ -15,6 +15,9 @@ unsafe extern "C" {
     ) -> i32;
     fn yukiCapture(source: *mut c_void, wait: u32, pts: i64, out: *mut *mut c_void) -> i32;
     fn yukiResize(source: *mut c_void, w: u32, h: u32) -> i32;
+    fn yukiPoolFrame(source: *mut c_void, out: *mut *mut c_void) -> i32;
+    fn yukiVideoDevice(codec: *mut c_void) -> *mut c_void;
+    fn yukiPrepare(preview: *mut *mut c_void, device: *mut c_void, w: u32, h: u32) -> i32;
     fn yukiEndSource(source: *mut c_void);
     fn yukiPresent(preview: *mut *mut c_void, frame: *const c_void) -> i32;
     fn yukiPump(preview: *mut c_void) -> i32;
@@ -71,6 +74,14 @@ impl Desktop {
         status(unsafe { yukiResize(self.source.as_ptr(), w.into(), h.into()) })?;
         Ok(())
     }
+    /// Open against the active output pool without waiting for a desktop update.
+    pub fn encoder(&self, config: VideoConfig) -> Result<Codec, Error> {
+        let mut raw = ptr::null_mut();
+        // SAFETY: receives an owned AVFrame carrying pool metadata only. Never submit it.
+        status(unsafe { yukiPoolFrame(self.source.as_ptr(), &mut raw) })?;
+        let info = GpuFrame(NonNull::new(raw).ok_or(Error::InvalidInput)?);
+        Codec::surfaceEncoder(config, &info)
+    }
     pub fn size(&self) -> (u16, u16) {
         self.size
     }
@@ -100,6 +111,20 @@ pub struct Preview {
     raw: *mut c_void,
 }
 impl Preview {
+    /// Allocate the swap chain on the decoder device and present black before media starts.
+    pub fn prepare(decoder: &GpuDecoder, width: u16, height: u16) -> Result<Self, Error> {
+        let mut preview = Self::default();
+        // SAFETY: decoder outlives initialization. Preview keeps its own COM references.
+        status(unsafe {
+            yukiPrepare(
+                &mut preview.raw,
+                yukiVideoDevice(decoder.0.ctx.as_ptr()),
+                width.into(),
+                height.into(),
+            )
+        })?;
+        Ok(preview)
+    }
     /// Dispatch window messages during static scenes.
     pub fn pump(&mut self) -> Result<(), Error> {
         // SAFETY: null means no window yet. The live handle remains on its owning thread.

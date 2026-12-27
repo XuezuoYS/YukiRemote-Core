@@ -157,6 +157,24 @@ mod adaptive {
         pub fn new(config: VideoConfig, min: u32, max: u32) -> Result<Self, Error> {
             Self::open(config, min, max, None)
         }
+        #[cfg(windows)]
+        pub(crate) fn fromDesktopPool(
+            config: VideoConfig,
+            desktop: &crate::media::ffmpeg::desktop::Desktop,
+        ) -> Result<Self, Error> {
+            let control = BitrateController::new(
+                config.bitrate.min(4_000_000),
+                config.bitrate,
+                config.bitrate,
+            )
+            .ok_or(Error::InvalidInput)?;
+            Ok(Self {
+                codec: desktop.encoder(config)?,
+                gpu: true,
+                config,
+                control,
+            })
+        }
         pub fn fromSurface(
             config: VideoConfig,
             min: u32,
