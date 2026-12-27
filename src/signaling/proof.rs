@@ -28,3 +28,20 @@ mod tests {
         );
     }
 }
+
+/// 仅供被控端生成一次性密码。服务端只接收被控端生成的带盐校验值。
+#[cfg(feature = "temporary-password")]
+pub fn temporaryPassword() -> String {
+    use rand::distr::{Alphanumeric, SampleString};
+    Alphanumeric.sample_string(&mut rand::rng(), 16)
+}
+
+#[cfg(all(test, feature = "temporary-password"))]
+#[test]
+fn passwordAlphabet() {
+    for _ in 0..100 {
+        let value = temporaryPassword();
+        assert_eq!(value.len(), 16);
+        assert!(value.bytes().all(|b| b.is_ascii_alphanumeric()));
+    }
+}

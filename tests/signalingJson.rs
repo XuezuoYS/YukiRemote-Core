@@ -149,3 +149,122 @@ fn webRtcSdpTypesAreShared() {
         yuki_remote_core::signaling::Answer("v=0".into());
     assert!(Signal::Offer(offer).valid() && Signal::Answer(answer).valid());
 }
+
+#[test]
+fn deviceMessages() {
+    use yuki_remote_core::{
+        session::{Capability, RequestId},
+        signaling::identity::*,
+    };
+    let controller = DeviceId(NonZeroU128::MIN);
+    let host = DeviceId(NonZeroU128::MAX);
+    let id = RequestId(NonZeroU128::MIN);
+    let grant = Grant {
+        capabilities: vec![Capability::Video],
+        unattended: false,
+    };
+    let check = |identity| {
+        let encoded = Message::Identity(identity).encode().unwrap();
+        assert_eq!(
+            Message::decode(&encoded).unwrap().encode().unwrap(),
+            encoded
+        );
+    };
+    for (code, password) in [
+        ("123", "abcdefgh12345678"),
+        ("123456789", "abcdefgh1234567!"),
+        ("123456789", "short"),
+    ] {
+        assert!(
+            !Request::AccessTemporary {
+                code: code.into(),
+                password: Some(password.into()),
+                requested: grant.clone()
+            }
+            .valid()
+        );
+    }
+    for action in [
+        Request::Guest,
+        Request::OpenTemporary {
+            approved: grant.clone(),
+            verifier: None,
+        },
+        Request::AccessTemporary {
+            code: "000123456".into(),
+            password: Some("0aBcDeFgHiJkL123".into()),
+            requested: grant.clone(),
+        },
+        Request::CloseTemporary,
+        Request::Heartbeat,
+        Request::ListDevices {
+            after: Some(controller),
+        },
+        Request::UpdateDevice {
+            name: "书房".into(),
+            platform: "Windows".into(),
+        },
+        Request::SetGrant {
+            controller,
+            approved: grant.clone(),
+        },
+        Request::RemoveGrant { controller },
+    ] {
+        check(Identity::Request { id, action });
+    }
+    for result in [
+        Response::GuestReady { device: controller },
+        Response::TemporaryOpened {
+            code: "000000001".into(),
+            expiresInSeconds: 600,
+        },
+        Response::TemporaryClosed,
+        Response::TemporaryPrompt {
+            controller,
+            host,
+            guest: true,
+            requested: grant.clone(),
+            expiresInSeconds: 60,
+        },
+        Response::TemporaryPaired {
+            controller,
+            host,
+            approved: grant.clone(),
+            expiresInSeconds: 60,
+        },
+        Response::HeartbeatAck,
+        Response::DeviceUpdated,
+        Response::GrantRemoved { controller, host },
+        Response::PairRejected { controller, host },
+        Response::Devices {
+            items: vec![DeviceInfo {
+                device: host,
+                name: None,
+                platform: None,
+                online: true,
+                lastSeen: Some(10),
+                outgoing: Some(grant),
+                incoming: None,
+            }],
+            more: false,
+        },
+    ] {
+        check(Identity::Response { id, result });
+    }
+    for name in [" ".into(), "x\n".into(), "名".repeat(33)] {
+        assert!(
+            !Request::UpdateDevice {
+                name,
+                platform: "Linux".into()
+            }
+            .valid()
+        );
+    }
+    assert!(
+        !Response::Devices {
+            items: vec![],
+            more: true
+        }
+        .valid()
+    );
+}

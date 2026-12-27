@@ -2,6 +2,35 @@
 use super::validCapabilities;
 use crate::session::{AccountId, Capability, DeviceId, RequestId};
 
+pub const DEVICE_PAGE_SIZE: usize = 32;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "json",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(deny_unknown_fields, rename_all = "camelCase")
+)]
+pub struct DeviceInfo {
+    pub device: DeviceId,
+    pub name: Option<String>,
+    pub platform: Option<String>,
+    pub online: bool,
+    pub lastSeen: Option<u64>,
+    /// 当前设备控制此设备时的授权。
+    pub outgoing: Option<Grant>,
+    /// 此设备控制当前设备时的授权。
+    pub incoming: Option<Grant>,
+}
+
+impl DeviceInfo {
+    fn valid(&self) -> bool {
+        self.name.as_ref().is_none_or(|s| text(s, 96))
+            && self.platform.as_ref().is_none_or(|s| text(s, 48))
+            && self.outgoing.as_ref().is_none_or(Grant::valid)
+            && self.incoming.as_ref().is_none_or(Grant::valid)
+    }
+}
+
 fn text(s: &str, max: usize) -> bool {
     s.len() <= max && !s.trim().is_empty() && !s.chars().any(char::is_control)
 }
@@ -11,6 +40,7 @@ fn text(s: &str, max: usize) -> bool {
     derive(serde::Serialize, serde::Deserialize),
     serde(deny_unknown_fields, rename_all = "camelCase")
 )]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Grant {
     pub capabilities: Vec<Capability>,
     pub unattended: bool,
@@ -54,6 +84,32 @@ pub enum Request {
     Prove {
         proof: String,
     },
+    OpenTemporary {
+        approved: Grant,
+        verifier: Option<String>,
+    },
+    CloseTemporary,
+    AccessTemporary {
+        code: String,
+        password: Option<String>,
+        requested: Grant,
+    },
+    Guest,
+    Heartbeat,
+    UpdateDevice {
+        name: String,
+        platform: String,
+    },
+    ListDevices {
+        after: Option<DeviceId>,
+    },
+    SetGrant {
+        controller: DeviceId,
+        approved: Grant,
+    },
+    RemoveGrant {
+        controller: DeviceId,
+    },
     Pair {
         host: DeviceId,
         requested: Grant,
@@ -86,6 +142,41 @@ pub enum Response {
     Authenticated {
         account: AccountId,
         device: DeviceId,
+    },
+    TemporaryOpened {
+        code: String,
+        expiresInSeconds: u32,
+    },
+    TemporaryClosed,
+    GuestReady {
+        device: DeviceId,
+    },
+    TemporaryPrompt {
+        controller: DeviceId,
+        host: DeviceId,
+        guest: bool,
+        requested: Grant,
+        expiresInSeconds: u32,
+    },
+    TemporaryPaired {
+        controller: DeviceId,
+        host: DeviceId,
+        approved: Grant,
+        expiresInSeconds: u32,
+    },
+    HeartbeatAck,
+    DeviceUpdated,
+    Devices {
+        items: Vec<DeviceInfo>,
+        more: bool,
+    },
+    GrantRemoved {
+        controller: DeviceId,
+        host: DeviceId,
+    },
+    PairRejected {
+        controller: DeviceId,
+        host: DeviceId,
     },
     PairPrompt {
         controller: DeviceId,
@@ -120,9 +211,36 @@ pub enum Failure {
     Unavailable,
 }
 
+fn validCode(code: &str) -> bool {
+    code.len() == 9 && code.bytes().all(|b| b.is_ascii_digit())
+}
+
 impl Request {
     pub fn valid(&self) -> bool {
         match self {
+            Self::OpenTemporary { approved, verifier } => {
+                verifier.as_ref().is_none_or(|v| text(v, 256))
+                    && approved.valid()
+                    && !approved.unattended
+            }
+            Self::AccessTemporary {
+                code,
+                password,
+                requested,
+            } => {
+                validCode(code)
+                    && password.as_ref().is_none_or(|p| {
+                        p.len() == 16 && p.bytes().all(|b| b.is_ascii_alphanumeric())
+                    })
+                    && requested.valid()
+                    && !requested.unattended
+            }
+            Self::CloseTemporary => true,
+            Self::UpdateDevice { name, platform } => text(name, 96) && text(platform, 48),
+            Self::SetGrant { approved, .. } => approved.valid(),
+            Self::Guest | Self::Heartbeat | Self::ListDevices { .. } | Self::RemoveGrant { .. } => {
+                true
+            }
             Self::Login { account, .. } => text(account, 256),
             Self::Prove { proof } => text(proof, 16 * 1024),
             Self::Pair { requested, .. } => requested.valid(),
@@ -137,6 +255,34 @@ impl Request {
 impl Response {
     pub fn valid(&self) -> bool {
         match self {
+            Self::TemporaryOpened {
+                code,
+                expiresInSeconds,
+            } => validCode(code) && *expiresInSeconds > 0,
+            Self::TemporaryClosed => true,
+            Self::TemporaryPrompt {
+                controller,
+                host,
+                requested: grant,
+                expiresInSeconds,
+                ..
+            }
+            | Self::TemporaryPaired {
+                controller,
+                host,
+                approved: grant,
+                expiresInSeconds,
+            } => controller != host && !grant.unattended && grant.valid() && *expiresInSeconds > 0,
+            Self::GuestReady { .. } | Self::HeartbeatAck | Self::DeviceUpdated => true,
+            Self::Devices { items, more } => {
+                items.len() <= DEVICE_PAGE_SIZE
+                    && (!more || items.len() == DEVICE_PAGE_SIZE)
+                    && items.windows(2).all(|w| w[0].device < w[1].device)
+                    && items.iter().all(DeviceInfo::valid)
+            }
+            Self::GrantRemoved { controller, host } | Self::PairRejected { controller, host } => {
+                controller != host
+            }
             Self::Challenge {
                 method,
                 challenge,

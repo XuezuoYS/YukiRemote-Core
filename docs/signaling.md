@@ -53,7 +53,11 @@ yuki-remote-core = { path = "../YukiRemote-Core", default-features = false, feat
 | 操作 | 请求 | 响应 |
 | --- | --- | --- |
 | 账号登录、设备认证 | `login`、`authenticate`、`prove` | `challenge`、`authenticated` |
-| 配对 | `pair`、`approvePair`、`rejectPair` | `pairPrompt`、`paired` |
+| 在线设备 | `heartbeat`、`updateDevice`、`listDevices` | `heartbeatAck`、`deviceUpdated`、`devices` |
+| 同账号授权 | `setGrant`、`removeGrant` | `paired`、`grantRemoved` |
+| 配对 | `pair`、`approvePair`、`rejectPair` | `pairPrompt`、`paired`、`pairRejected`、`temporaryPaired` |
+| 访客与临时入口 | `guest`、`openTemporary`、`closeTemporary` | `guestReady`、`temporaryOpened`、`temporaryClosed` |
+| 临时申请 | `accessTemporary` | `temporaryPrompt`、`temporaryPaired`、`pairRejected` |
 | 撤销设备、退出 | `revokeDevice`、`logout` | `deviceRevoked`、`loggedOut` |
 | 失败 | — | `failed`，原因见 [Failure](../src/signaling/identity.rs) |
 
@@ -64,8 +68,16 @@ yuki-remote-core = { path = "../YukiRemote-Core", default-features = false, feat
 `account` 登录名上限 256 字节，`method` 上限 64 字节，`challenge` 上限 4096 字节，`proof` 上限 16 KiB。以上文本不能全为空白或包含控制字符。挑战和配对提示的 `expiresInSeconds` 必须大于零。
 
 - 认证服务把挑战绑定到连接、设备和请求号，校验证明、时限和一次性使用。Core 只验证格式。
-- 配对时从已认证连接确定控制设备。只接受指定被控端在有效期内的答复。核对请求号、账号、设备和策略，用 `requested.permits(&approved)` 限制授权范围。持久化成功后再通知双方。
+- 配对时从已认证连接确定控制设备。只接受指定被控端在有效期内的答复。核对请求号、账号、设备和策略，用 `requested.permits(&approved)` 限制授权范围。长期授权持久化成功后再通知双方。临时授权仅在当前连接有效。
 - 设备撤销后拒绝新会话，通知在线端并结束相关会话。服务端清理失效凭据、挑战和配对请求。失败响应不应包含内部错误详情。
+
+### 设备与临时访问
+
+- `updateDevice` 只设置当前设备的 name 和 platform，分别最多 96 和 48 个 UTF-8 字节。`listDevices` 以 after 为排他游标，返回按设备编号升序排列的 items 和 more，每页最多 32 台。outgoing 表示本机控制对方的授权，incoming 表示对方控制本机的授权。lastSeen 为 Unix 秒。
+- `setGrant` 和 `removeGrant` 的 host 取自当前连接。控制端用 `pair` 提交 host 和 requested。申请免确认时显式设置 unattended。需要人工确认时，服务端另分配提示编号。被控端按提示编号答复，控制端按原请求号接收结果。
+- `guest` 取得临时身份。`openTemporary` 提交 approved 和可选 verifier，返回 9 位数字字符串 code，保留前导零。控制端通过 `accessTemporary` 提交 code、requested 和可选 password。省略 password 时逐次确认。临时申请、权限上限和批准结果的 unattended 必须为 false。
+- 被控端可启用 `temporary-password` 特性，调用 `signaling::proof::temporaryPassword()` 生成 16 位随机大小写字母和数字。每次生成新密码，使用 16 字节随机盐计算 Argon2id v19，内存 19456 KiB、迭代 2 次、并行度 1、输出 32 字节。verifier 使用标准 PHC 字符串，参数顺序为 `m=19456,t=2,p=1`。只有控制端在加密连接内提交原密码。禁止记录或同步密码、临时代码和校验值。
+- 身份消息仍使用 JSON v1。旧实现不能解码新增操作，客户端与服务端应配套升级。配对提示、授权变化和撤销可能异步到达，按消息类型及关联编号分发。
 
 ### 账号与设备证明 v1
 
@@ -90,7 +102,7 @@ yuki-remote-core = { path = "../YukiRemote-Core", default-features = false, feat
 ### 接入边界
 
 - 会话阶段依次为 `New → Invited → Accepted → Offered → Connecting → Active`，结束后进入 `Ended`。拒绝、关闭、过期、撤销和断线分别保留首次结束原因。
-- 信令版本、输入能力版本和媒体格式是三件独立的事。现有 JSON 消息没有携带编码偏好、输入代次、TURN 凭据或设备在线列表。端点需另行约定，扩展协议时同步更新 Core 和兼容测试。
+- 信令版本、输入能力版本和媒体格式是三件独立的事。现有 JSON 消息没有携带编码偏好、输入代次或 TURN 凭据。端点需另行约定，扩展协议时同步更新 Core 和兼容测试。
 - 身份消息的 `id` 用于关联请求，不提供去重或防重放。`DeviceRevoked` 作用于设备，`Signal::Revoke` 只结束对应会话。
 
 ## 离线复测

@@ -8,6 +8,7 @@ description = "Modular remote session SDK for YukiRemote"
 [features]
 default = []
 json = ["dep:serde", "dep:serde_json"]
+temporary-password = ["json", "dep:rand"]
 input = []
 media = []
 ffmpeg = ["media", "dep:yuki-ffmpeg"]
