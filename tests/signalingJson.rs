@@ -193,6 +193,7 @@ fn deviceMessages() {
         .valid()
     );
     for action in [
+        Request::IceConfig { session },
         Request::PrepareSession {
             host,
             requested: grant.clone(),
@@ -225,6 +226,14 @@ fn deviceMessages() {
         check(Identity::Request { id, action });
     }
     for result in [
+        Response::IceConfig {
+            session,
+            username: "sample".into(),
+            credential: "sample".into(),
+            expiresInSeconds: 120,
+            stun: vec![],
+            turn: vec!["turns:localhost:3478?transport=tcp".into()],
+        },
         Response::SessionReady {
             session,
             expiresInSeconds: 30,

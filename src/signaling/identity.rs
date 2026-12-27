@@ -110,6 +110,9 @@ pub enum Request {
     RemoveGrant {
         controller: DeviceId,
     },
+    IceConfig {
+        session: SessionId,
+    },
     PrepareSession {
         host: DeviceId,
         requested: Grant,
@@ -166,6 +169,14 @@ pub enum Response {
         controller: DeviceId,
         host: DeviceId,
         approved: Grant,
+        expiresInSeconds: u32,
+    },
+    IceConfig {
+        session: SessionId,
+        stun: Vec<String>,
+        turn: Vec<String>,
+        username: String,
+        credential: String,
         expiresInSeconds: u32,
     },
     SessionReady {
@@ -247,7 +258,7 @@ impl Request {
                     && requested.valid()
                     && !requested.unattended
             }
-            Self::CloseTemporary => true,
+            Self::IceConfig { .. } | Self::CloseTemporary => true,
             Self::UpdateDevice { name, platform } => text(name, 96) && text(platform, 48),
             Self::SetGrant { approved, .. } => approved.valid(),
             Self::Guest | Self::Heartbeat | Self::ListDevices { .. } | Self::RemoveGrant { .. } => {
@@ -273,6 +284,25 @@ impl Response {
                 code,
                 expiresInSeconds,
             } => validCode(code) && *expiresInSeconds > 0,
+            Self::IceConfig {
+                stun,
+                turn,
+                username,
+                credential,
+                expiresInSeconds,
+                ..
+            } => {
+                *expiresInSeconds > 0
+                    && text(username, 128)
+                    && text(credential, 128)
+                    && stun.len() <= 2
+                    && !turn.is_empty()
+                    && turn.len() <= 6
+                    && stun.iter().all(|u| text(u, 512) && u.starts_with("stun:"))
+                    && turn.iter().all(|u| {
+                        text(u, 512) && (u.starts_with("turn:") || u.starts_with("turns:"))
+                    })
+            }
             Self::SessionReady {
                 expiresInSeconds, ..
             } => *expiresInSeconds > 0,

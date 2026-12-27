@@ -58,6 +58,7 @@ yuki-remote-core = { path = "../YukiRemote-Core", default-features = false, feat
 | 配对 | `pair`、`approvePair`、`rejectPair` | `pairPrompt`、`paired`、`pairRejected`、`temporaryPaired` |
 | 访客与临时入口 | `guest`、`openTemporary`、`closeTemporary` | `guestReady`、`temporaryOpened`、`temporaryClosed` |
 | 临时申请 | `accessTemporary` | `temporaryPrompt`、`temporaryPaired`、`pairRejected` |
+| 会话 ICE 配置 | `iceConfig` | `iceConfig` |
 | 会话预留与结束通知 | `prepareSession` | `sessionReady`、`sessionEnded` |
 | 撤销设备、退出 | `revokeDevice`、`logout` | `deviceRevoked`、`loggedOut` |
 | 失败 | — | `failed`，原因见 [Failure](../src/signaling/identity.rs) |
@@ -100,10 +101,16 @@ yuki-remote-core = { path = "../YukiRemote-Core", default-features = false, feat
 6. 任一端可发 `Close`，被控端可发 `Revoke`。收到 `sessionEnded` 时按 session 查找本轮并调用 `end(reason)`。通知由服务端发出，不占端点的消息序号。信令断线时主动结束本地会话。到期时调用 `phase(now)` 触发过期。状态机不自带计时线程，结束时调用方须同时停止输入、媒体和连接。
 7. 发送失败、序号缺失或连接丢失时结束本轮。重连须重新核对权限、更换会话编号和输入代次，不能复用旧的 SDP、候选或输入快照。
 
+### 会话 ICE 服务
+
+双方在 Accept 后各自提交含 session 的 `iceConfig`。服务端未开启时返回 unavailable。核对响应的 session 和请求号。stun 与 turn 分别为 URL 列表。为 STUN 建立无凭据的 IceServer，为 TURN 使用返回的 username 和 credential。expiresInSeconds 表示可新建分配的剩余秒数。不要记录这些内容或跨设备复用。
+
+按端点实际能力筛选 URL。使用 turns 时启用 turn-tls 并设置可信根。仅 TCP 时启用 tcpOnly。内置中继需要两端均收集中继候选。转发路径只能连接本轮另一端，不要尝试从第三台设备访问中继候选。
+
 ### 接入边界
 
 - 会话阶段依次为 `New → Invited → Accepted → Offered → Connecting → Active`，结束后进入 `Ended`。拒绝、关闭、过期、撤销和断线分别保留首次结束原因。
-- 信令版本、输入能力版本和媒体格式是三件独立的事。现有 JSON 消息没有携带编码偏好、输入代次或 TURN 凭据。端点需另行约定，扩展协议时同步更新 Core 和兼容测试。
+- 信令版本、输入能力版本和媒体格式是三件独立的事。现有 JSON 消息没有携带编码偏好或输入代次。端点需另行约定，扩展协议时同步更新 Core 和兼容测试。
 - 身份消息的 `id` 用于关联请求，不提供去重或防重放。`DeviceRevoked` 作用于设备，`Signal::Revoke` 只结束对应会话。
 
 ## 离线复测
