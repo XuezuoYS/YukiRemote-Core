@@ -1,6 +1,7 @@
 //! YukiRemote 的可裁剪远控 SDK。
 
 pub mod session;
+pub mod signaling;
 
 #[cfg(feature = "input")]
 pub mod input;

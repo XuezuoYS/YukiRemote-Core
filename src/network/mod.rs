@@ -8,6 +8,7 @@ mod signaling;
 #[cfg(feature = "streaming")]
 pub mod tracks;
 
+pub use crate::signaling::{Answer, Offer};
 pub use input::InputGuard;
 pub use path::PathKind;
 use peer::Peer;
@@ -22,7 +23,6 @@ use webrtc::{
 
 const LABEL: &str = "yuki.control.v1";
 const MOTION: &str = "yuki.motion.v1";
-const MAX_SDP: usize = 128 * 1024;
 /// 每条控制消息的最大字节数。视频帧应走媒体轨道。
 pub const MAX_MESSAGE: usize = 16 * 1024;
 
@@ -111,11 +111,6 @@ impl Default for NetworkConfig {
     }
 }
 
-/// 仅包含本轮协商的数据，传递时由信令服务绑定目标设备和会话。
-pub struct Offer(pub String);
-/// 应答端生成的 SDP，只能交给同一轮的发起端。
-pub struct Answer(pub String);
-
 impl NetworkConfig {
     /// 等待本端收集完成，再返回带候选的 SDP。增量协商请用 [Self::offerTrickle]。
     pub async fn offer(self) -> Result<(PendingOffer, Offer)> {
@@ -162,7 +157,7 @@ impl NetworkConfig {
 }
 
 fn checkSdp(sdp: &str) -> Result<()> {
-    if sdp.len() > MAX_SDP || sdp.lines().next() != Some("v=0") {
+    if !crate::signaling::validSdp(sdp) {
         return Err(NetworkError::InvalidDescription);
     }
     Ok(())

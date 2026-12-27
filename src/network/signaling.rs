@@ -4,7 +4,7 @@ use std::{future::pending, net::Ipv6Addr, sync::Arc, time::Duration};
 use tokio::sync::mpsc;
 use webrtc::peer_connection::{PeerConnection, RTCIceCandidate, RTCIceCandidateInit};
 
-const LIMIT: usize = 128;
+use crate::signaling::{MAX_CANDIDATES as LIMIT, validCandidate};
 pub(super) type IceFeed = (IceEvents, mpsc::Receiver<String>);
 
 #[derive(Clone)]
@@ -78,13 +78,7 @@ impl Trickle {
 
     /// 接收 candidate: 开头的候选行。连接建立后停止交换。
     pub fn addRemote(&mut self, line: String) -> Result<()> {
-        if self.received >= LIMIT
-            || line.len() > 2048
-            || line
-                .strip_prefix("candidate:")
-                .is_none_or(|value| value.trim().is_empty())
-            || line.contains(['\r', '\n', '\0'])
-        {
+        if self.received >= LIMIT || !validCandidate(&line) {
             return Err(NetworkError::InvalidCandidate);
         }
         self.remote

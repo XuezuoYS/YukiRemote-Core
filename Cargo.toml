@@ -7,6 +7,7 @@ description = "Modular remote session SDK for YukiRemote"
 
 [features]
 default = []
+json = ["dep:serde", "dep:serde_json"]
 input = []
 media = []
 ffmpeg = ["media", "dep:yuki-ffmpeg"]
@@ -15,6 +16,8 @@ network = ["dep:async-trait", "dep:if-addrs", "dep:thiserror", "dep:tokio", "dep
 turn-tls = ["network", "webrtc/turn-tls"]
 
 [dependencies]
+serde = { version = "1", features = ["derive"], optional = true }
+serde_json = { version = "1", optional = true }
 bytes = { version = "1", optional = true }
 yuki-ffmpeg = { path = "native/ffmpeg", optional = true }
 rtc = { version = "0.21.5", default-features = false, optional = true }

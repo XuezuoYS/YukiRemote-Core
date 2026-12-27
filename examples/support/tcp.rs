@@ -9,7 +9,7 @@ pub async fn exchange(
     sdp: String,
 ) -> std::io::Result<String> {
     let mut text = String::new();
-    let mut limited = receiver.take(128 * 1024 + 1);
+    let mut limited = receiver.take(yuki_remote_core::signaling::MAX_SDP as u64 + 1);
     tokio::try_join!(
         async {
             sender.write_all(sdp.as_bytes()).await?;
