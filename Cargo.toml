@@ -8,10 +8,16 @@ description = "Modular remote session SDK for YukiRemote"
 [features]
 default = []
 media = []
+ffmpeg = ["media", "dep:yuki-ffmpeg"]
+streaming = ["media", "network", "dep:rtc", "dep:rand", "dep:bytes"]
 network = ["dep:async-trait", "dep:if-addrs", "dep:thiserror", "dep:tokio", "dep:webrtc"]
 turn-tls = ["network", "webrtc/turn-tls"]
 
 [dependencies]
+bytes = { version = "1", optional = true }
+yuki-ffmpeg = { path = "native/ffmpeg", optional = true }
+rtc = { version = "0.21.5", default-features = false, optional = true }
+rand = { version = "0.10", optional = true }
 if-addrs = { version = "0.16", optional = true }
 async-trait = { version = "0.1", optional = true }
 thiserror = { version = "2", optional = true }

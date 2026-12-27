@@ -1,9 +1,10 @@
 # YukiRemote Core
 
-可裁剪的 Rust 远控 SDK，供桌面、安卓模拟器和无界面终端复用。当前提供会话能力协商、WebRTC 数据通道和帧率上限计算。设备认证、信令服务和平台输入由接入方提供。
+可裁剪的 Rust 远控 SDK，供桌面、安卓模拟器和无界面终端复用。当前提供会话能力协商、WebRTC 数据通道、音视频轨道、硬件编解码与帧率和码率控制。设备认证、信令服务和平台输入由接入方提供。
 
 - [核心模块与会话约定](docs/architecture.md) 划分模块职责，约定连接、输入和帧率行为。
 - [网络层接入约定](docs/network.md) 包含可运行的建连示例、信令流程、中继配置、输入保护与故障处理。
+- [媒体层接入与分发](docs/media.md) 说明硬件、帧格式、调度、反馈和安装包依赖。
 
 ## 选择功能
 
@@ -13,7 +14,9 @@
 | --- | --- |
 | `network` | Tokio 上的 WebRTC 数据通道、完整与增量 ICE、STUN、TURN、路径统计和输入保护 |
 | `turn-tls` | 包含 `network`，增加 TURN/TLS 和仅 TCP 模式 |
-| `media` | 根据各阶段已知上限计算目标帧率 |
+| `media` | 按各阶段上限调度最新帧，按反馈控制码率 |
+| `streaming` | 包含 `media` 和 `network`，提供 WebRTC 音视频轨道与 RTCP 反馈 |
+| `ffmpeg` | 包含 `media`，接入 FFmpeg 8 动态库及硬件编解码 |
 
 ## 本机验证
 
@@ -30,6 +33,8 @@ cargo run --locked --features network --example loopback
 | [弱网](tests/weakNetwork.rs) | 延迟、抖动、丢包、断网和独立输入释放 |
 
 测试使用回环套接字和临时证书，不依赖公网，不修改防火墙或系统证书。跨运营商打洞、真实局域网和外部中继的兼容性仍需在目标网络实测。
+
+全功能构建先按[媒体层说明](docs/media.md)准备 SDK。只验证网络和轨道可以单独启用 `streaming`。
 
 ```sh
 cargo test --locked --no-default-features

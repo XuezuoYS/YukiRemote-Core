@@ -1,6 +1,10 @@
 //! 媒体协商与帧率控制。
+#[cfg(feature = "ffmpeg")]
+pub use yuki_ffmpeg as ffmpeg;
 
 use std::num::NonZeroU16;
+mod pacing;
+pub use pacing::*;
 
 /// 各阶段可持续的帧率上限。未知时填 None，不用静止画面的瞬时帧率估算。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

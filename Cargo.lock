@@ -1944,17 +1944,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "yuki-ffmpeg"
+version = "0.1.0"
+dependencies = [
+ "cc",
+]
+
+[[package]]
 name = "yuki-remote-core"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "bytes",
  "if-addrs",
+ "rand",
  "rcgen",
  "rtc",
  "thiserror",
  "tokio",
  "tokio-rustls",
  "webrtc",
+ "yuki-ffmpeg",
 ]
 
 [[package]]

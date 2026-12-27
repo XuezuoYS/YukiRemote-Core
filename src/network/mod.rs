@@ -5,6 +5,8 @@ mod path;
 mod peer;
 mod reconnect;
 mod signaling;
+#[cfg(feature = "streaming")]
+pub mod tracks;
 
 pub use input::InputGuard;
 pub use path::PathKind;
@@ -36,6 +38,9 @@ pub enum NetworkError {
     InvalidDescription,
     #[error("invalid ICE candidate or too many candidates")]
     InvalidCandidate,
+    #[cfg(feature = "streaming")]
+    #[error("media track disabled or not negotiated")]
+    TrackUnavailable,
     #[error("motion channel not enabled")]
     MotionDisabled,
     #[error("unexpected data channel or message type")]
@@ -69,6 +74,8 @@ pub struct IceServer {
 /// 默认从双栈网卡收集 UDP 候选，不访问外部 STUN/TURN。
 #[derive(Clone)]
 pub struct NetworkConfig {
+    #[cfg(feature = "streaming")]
+    pub tracks: tracks::Tracks,
     /// 本地 UDP 绑定地址。默认枚举双栈网卡，端口 0 表示由系统分配。
     pub bind: Vec<SocketAddr>,
     /// STUN 和 TURN 服务。默认空列表，不连接第三方服务。
@@ -94,6 +101,8 @@ impl Default for NetworkConfig {
             servers: vec![],
             turnRoots: vec![],
             motion: false,
+            #[cfg(feature = "streaming")]
+            tracks: Default::default(),
             ipv6HeadStart: Duration::from_millis(50),
             relayOnly: false,
             tcpOnly: false,

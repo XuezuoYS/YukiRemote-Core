@@ -42,6 +42,8 @@ fn withRoots(engine: SettingEngineBuilder, roots: Vec<Vec<u8>>) -> Result<Settin
 
 // 回调运行在 WebRTC 驱动中，只发通知，避免阻塞网络收发。
 struct Events {
+    #[cfg(feature = "streaming")]
+    media: super::tracks::Incoming,
     trickle: Option<IceEvents>,
     gathered: watch::Sender<bool>,
     closed: watch::Sender<bool>,
@@ -73,6 +75,10 @@ impl PeerConnectionEventHandler for Events {
         }
     }
 
+    #[cfg(feature = "streaming")]
+    async fn on_track(&self, track: super::tracks::Remote) {
+        self.media.accept(track).await;
+    }
     async fn on_data_channel(&self, channel: Channel) {
         if self.incoming.try_send(channel).is_err() {
             self.closed.send_replace(true);
@@ -81,6 +87,8 @@ impl PeerConnectionEventHandler for Events {
 }
 
 pub(super) struct Peer {
+    #[cfg(feature = "streaming")]
+    pub tracks: super::tracks::Streams,
     motion: bool,
     headStart: Duration,
     remote: Option<mpsc::Receiver<String>>,
@@ -174,7 +182,11 @@ impl Peer {
         let (ready, gathered) = watch::channel(false);
         let (shutdown, closed) = watch::channel(false);
         let (sender, incoming) = mpsc::channel(if config.motion { 2 } else { 1 });
+        #[cfg(feature = "streaming")]
+        let (media, mut tracks) = config.tracks.prepare();
         let events = Events {
+            #[cfg(feature = "streaming")]
+            media,
             trickle,
             gathered: ready,
             closed: shutdown.clone(),
@@ -206,8 +218,24 @@ impl Peer {
         } else {
             builder.with_udp_addrs(config.bind)
         };
+        #[cfg(feature = "streaming")]
+        let builder = if config.tracks.enabled() {
+            use rtc::{
+                interceptor::Registry,
+                peer_connection::configuration::interceptor_registry::configure_rtcp_reports,
+            };
+            builder
+                .with_media_engine(config.tracks.engine()?)
+                .with_interceptor_registry(configure_rtcp_reports(Registry::new()))
+        } else {
+            builder
+        };
         let pc = builder.build().await?;
+        #[cfg(feature = "streaming")]
+        tracks.attach(&pc).await?;
         Ok(Self {
+            #[cfg(feature = "streaming")]
+            tracks,
             motion: config.motion,
             headStart,
             remote: None,
