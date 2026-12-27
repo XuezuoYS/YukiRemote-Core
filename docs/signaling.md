@@ -67,6 +67,16 @@ yuki-remote-core = { path = "../YukiRemote-Core", default-features = false, feat
 - 配对时从已认证连接确定控制设备。只接受指定被控端在有效期内的答复。核对请求号、账号、设备和策略，用 `requested.permits(&approved)` 限制授权范围。持久化成功后再通知双方。
 - 设备撤销后拒绝新会话，通知在线端并结束相关会话。服务端清理失效凭据、挑战和配对请求。失败响应不应包含内部错误详情。
 
+### 账号与设备证明 v1
+
+[proof 模块](../src/signaling/proof.rs)提供方法名和 LoginProof。沿用现有 Challenge 和 Prove，外层 JSON 版本仍是 1。只在已验证服务端证书的加密连接内提交密码。禁止用 TLS 早期数据发送登录请求。
+
+1. 首次登录用 Login 提交登录名和新的随机设备编号。后续可用 Authenticate 提交已绑定的设备编号。
+2. 对应方法为 `password-ed25519-v1` 和 `ed25519-v1`。服务端生成挑战字符串 `YukiRemote/identity/v1/<方法名>/<随机值>`，随机值为 32 字节的无填充 Base64URL。客户端核对方法、前缀和请求号，用专属设备私钥对整个挑战字符串的 UTF-8 字节做 Ed25519 签名。
+3. Login 的 proof 是 LoginProof 序列化出的 JSON 字符串，包含 password、publicKey 和 signature。Authenticate 的 proof 直接使用签名字符串。32 字节公钥和 64 字节签名均采用无填充 Base64URL。密码不超过 512 字节。
+4. 服务端只在发起连接上接受相同请求号的证明。挑战 30 秒有效，一次验证即消耗。设备编号与公钥各自唯一。登录不允许替换已有密钥、跨账号绑定或恢复被撤销的设备。
+5. 登录态绑定当前连接。Logout 结束登录，重连重新验证。不要将设备私钥放入偏好同步或日志。
+
 ## 单轮会话
 
 1. 每轮使用全新会话编号。按控制端、被控端的固定顺序创建 `Session`。调用方核对当前授权，限制最大时长并安排定时检查。Server 需要防止重建已结束的会话编号。

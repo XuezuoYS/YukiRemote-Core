@@ -2,6 +2,8 @@
 pub mod identity;
 #[cfg(feature = "json")]
 pub mod json;
+#[cfg(feature = "json")]
+pub mod proof;
 use crate::session::{Capability, DeviceId, SessionId};
 use std::num::NonZeroU64;
 
