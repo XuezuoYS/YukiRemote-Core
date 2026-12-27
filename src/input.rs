@@ -1,7 +1,14 @@
 //! 平台无关的输入事件与会话内状态。每次重新授权都要换用新的代次。
 use std::num::NonZeroU64;
 
+mod gamepad;
+pub mod mapping;
+pub use gamepad::{Gamepad, PAD_LIMIT, PadButton};
+mod motion;
+mod snapshot;
 mod state;
+pub use motion::MouseBuffer;
+pub use snapshot::Snapshot;
 mod wire;
 pub use state::{Action, State};
 pub use wire::{Lane, Packet, Sender};
@@ -54,6 +61,10 @@ pub const TOUCH_LIMIT: usize = 10;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Event {
+    Gamepad {
+        slot: u8,
+        state: Gamepad,
+    },
     Heartbeat,
     Cancel,
     /// USB HID Keyboard/Keypad usage (page 0x07).

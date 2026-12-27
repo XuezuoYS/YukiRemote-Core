@@ -17,7 +17,7 @@ pub struct Packet {
 }
 
 impl Event {
-    fn valid(self, lane: Lane) -> bool {
+    pub(super) fn valid(self, lane: Lane) -> bool {
         if lane == Lane::Motion
             && !matches!(
                 self,
@@ -31,6 +31,7 @@ impl Event {
             return false;
         }
         match self {
+            Self::Gamepad { slot, .. } => (slot as usize) < super::PAD_LIMIT,
             Self::Key { usage, .. } => matches!(usage, 4..=0xa4 | 0xb0..=0xdd | 0xe0..=0xe7),
             Self::Touch { slot, .. } => (slot as usize) < TOUCH_LIMIT,
             _ => true,
@@ -40,8 +41,8 @@ impl Event {
 
 /// 一个代次只创建一个发送器。可靠事件和可丢弃的位置共用发送序号。
 pub struct Sender {
-    sequence: u64,
-    local: super::State<fn(super::Action)>,
+    pub(super) sequence: u64,
+    pub(super) local: super::State<fn(super::Action)>,
 }
 
 impl Sender {
@@ -81,29 +82,44 @@ impl Packet {
     }
 
     pub fn encode(self) -> Vec<u8> {
-        let mut bytes = Vec::with_capacity(35);
-        bytes.extend_from_slice(b"YI\x01");
+        let mut bytes = Vec::with_capacity(42);
+        bytes.extend_from_slice(if matches!(self.event, Event::Gamepad { .. }) {
+            b"YI\x02"
+        } else {
+            b"YI\x01"
+        });
         bytes.push(self.lane as u8);
         for field in [self.generation.get(), self.sequence, self.barrier] {
             bytes.extend_from_slice(&field.to_be_bytes());
         }
+        self.event.writeBody(&mut bytes);
+        bytes
+    }
+}
+
+impl Event {
+    pub(super) fn writeBody(self, bytes: &mut Vec<u8>) {
         let point = |bytes: &mut Vec<u8>, p: Point| {
             bytes.extend_from_slice(&p.x.to_be_bytes());
             bytes.extend_from_slice(&p.y.to_be_bytes());
         };
-        match self.event {
+        match self {
+            Event::Gamepad { slot, state } => {
+                bytes.extend([9, slot]);
+                state.encode(bytes);
+            }
             Event::Heartbeat => bytes.push(0),
             Event::Cancel => bytes.push(1),
             Event::Key { usage, down } => bytes.extend([2, usage, down as u8]),
             Event::Button { button, down } => bytes.extend([3, button as u8, down as u8]),
             Event::Pointer(p) => {
                 bytes.push(4);
-                point(&mut bytes, p);
+                point(bytes, p);
             }
             Event::Relative { dx, dy } => {
                 bytes.push(5);
                 point(
-                    &mut bytes,
+                    bytes,
                     Point {
                         x: dx as u16,
                         y: dy as u16,
@@ -113,7 +129,7 @@ impl Packet {
             Event::Scroll { x, y } => {
                 bytes.push(6);
                 point(
-                    &mut bytes,
+                    bytes,
                     Point {
                         x: x as u16,
                         y: y as u16,
@@ -127,14 +143,15 @@ impl Packet {
                 point: p,
             } => {
                 bytes.extend([8, slot, phase as u8]);
-                point(&mut bytes, p);
+                point(bytes, p);
             }
         }
-        bytes
     }
+}
 
+impl Packet {
     pub fn decode(lane: Lane, bytes: &[u8]) -> Option<Self> {
-        let bytes = bytes.strip_prefix(b"YI\x01")?;
+        let (&version, bytes) = bytes.strip_prefix(b"YI")?.split_first()?;
         let (&channel, bytes) = bytes.split_first()?;
         if channel != lane as u8 {
             return None;
@@ -147,6 +164,22 @@ impl Packet {
         if sequence <= barrier {
             return None;
         }
+        if version != if body.first() == Some(&9) { 2 } else { 1 } {
+            return None;
+        }
+        let event = Event::readBody(body)?;
+        event.valid(lane).then_some(Self {
+            lane,
+            generation,
+            sequence,
+            barrier,
+            event,
+        })
+    }
+}
+
+impl Event {
+    pub(super) fn readBody(body: &[u8]) -> Option<Self> {
         let flag = |v| match v {
             0 => Some(false),
             1 => Some(true),
@@ -157,6 +190,10 @@ impl Packet {
             y: u16::from_be_bytes([c, d]),
         };
         let event = match *body {
+            [9, slot, ref data @ ..] => Event::Gamepad {
+                slot,
+                state: super::Gamepad::decode(data)?,
+            },
             [0] => Event::Heartbeat,
             [1] => Event::Cancel,
             [2, usage, d] => Event::Key {
@@ -194,12 +231,6 @@ impl Packet {
             },
             _ => return None,
         };
-        event.valid(lane).then_some(Self {
-            lane,
-            generation,
-            sequence,
-            barrier,
-            event,
-        })
+        Some(event)
     }
 }

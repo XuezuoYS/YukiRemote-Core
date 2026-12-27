@@ -9,6 +9,10 @@ use std::{
 };
 
 impl Sender {
+    pub async fn sendSnapshot(&mut self, peer: &Connection) -> Result<(), NetworkError> {
+        peer.send(&self.snapshot().ok_or(NetworkError::Protocol)?.encode())
+            .await
+    }
     /// 可靠发送失败或被取消后须结束当前代次。移动队列满时返回 Ok(false)。
     pub async fn send(
         &mut self,
@@ -53,6 +57,15 @@ impl<F: FnMut(Action) + Send + 'static> Receiver<F> {
 
     /// 由连接唯一的读取方分流。Ok(false) 表示已过期、乱序或不符合当前输入状态。
     pub fn receive(&self, lane: Lane, bytes: &[u8]) -> Result<bool, NetworkError> {
+        if lane == Lane::Control && bytes.starts_with(b"YI\x02\x00") && bytes.get(28) == Some(&10) {
+            let snapshot = super::Snapshot::decode(bytes).ok_or(NetworkError::Protocol)?;
+            return Ok(self.guard.accept(Some(snapshot.sequence), || {
+                self.state
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .restore(snapshot)
+            }));
+        }
         let packet = Packet::decode(lane, bytes).ok_or(NetworkError::Protocol)?;
         let sequence = (lane == Lane::Control).then_some(packet.sequence);
         let accepted = self.guard.accept(sequence, || {

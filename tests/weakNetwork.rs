@@ -13,13 +13,15 @@ use tokio::{
     sync::watch,
     time::{Instant, sleep, timeout},
 };
-use yuki_remote_core::network::{NetworkConfig, NetworkError, Trickle};
+use yuki_remote_core::network::{Connection, NetworkConfig, NetworkError, Trickle};
 use yuki_remote_core::session::{Capability::Input, SessionAccess};
 
 #[derive(Clone, Copy)]
 enum Condition {
     Normal,
     Loss,
+    #[cfg(feature = "input")]
+    InputLoss,
     Offline,
 }
 
@@ -56,6 +58,13 @@ async fn forward(
         seq += 1;
         let delay = match *mode.borrow() {
             Condition::Normal => 10,
+            #[cfg(feature = "input")]
+            Condition::InputLoss if seq.is_multiple_of(31) => {
+                losses.fetch_add(1, Ordering::Relaxed);
+                continue;
+            }
+            #[cfg(feature = "input")]
+            Condition::InputLoss => 10 + u64::from(seq % 4) * 4,
             Condition::Loss if seq.is_multiple_of(7) => {
                 losses.fetch_add(1, Ordering::Relaxed);
                 continue;
@@ -72,26 +81,38 @@ async fn forward(
     }
 }
 
+async fn link() -> (
+    Connection,
+    Connection,
+    watch::Sender<Condition>,
+    Arc<AtomicUsize>,
+    tokio::task::JoinHandle<()>,
+) {
+    let cfg = NetworkConfig {
+        bind: vec!["127.0.0.1:0".parse().unwrap()],
+        motion: true,
+        ..Default::default()
+    };
+    let (caller, offer, mut left) = cfg.clone().offerTrickle().await.unwrap();
+    let (callee, answer, mut right) = cfg.answerTrickle(offer).await.unwrap();
+    let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let proxy = socket.local_addr().unwrap();
+    let a = redirect(&mut left, &mut right, proxy).await;
+    let b = redirect(&mut right, &mut left, proxy).await;
+    let (mode, state) = watch::channel(Condition::Normal);
+    let losses = Arc::new(AtomicUsize::new(0));
+    let task = tokio::spawn(forward(socket, a, b, state, losses.clone()));
+    let (client, host) = tokio::try_join!(caller.connect(answer), callee.connect()).unwrap();
+    assert_eq!(client.selectedPath().await.unwrap().unwrap().remote, proxy);
+    assert_eq!(host.selectedPath().await.unwrap().unwrap().remote, proxy);
+
+    (client, host, mode, losses, task)
+}
+
 #[tokio::test]
 async fn lossyLinkThenOutage() {
     timeout(Duration::from_secs(25), async {
-        let cfg = NetworkConfig {
-            bind: vec!["127.0.0.1:0".parse().unwrap()],
-            motion: true,
-            ..Default::default()
-        };
-        let (caller, offer, mut left) = cfg.clone().offerTrickle().await.unwrap();
-        let (callee, answer, mut right) = cfg.answerTrickle(offer).await.unwrap();
-        let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-        let proxy = socket.local_addr().unwrap();
-        let a = redirect(&mut left, &mut right, proxy).await;
-        let b = redirect(&mut right, &mut left, proxy).await;
-        let (mode, state) = watch::channel(Condition::Normal);
-        let losses = Arc::new(AtomicUsize::new(0));
-        let task = tokio::spawn(forward(socket, a, b, state, losses.clone()));
-        let (client, host) = tokio::try_join!(caller.connect(answer), callee.connect()).unwrap();
-        assert_eq!(client.selectedPath().await.unwrap().unwrap().remote, proxy);
-        assert_eq!(host.selectedPath().await.unwrap().unwrap().remote, proxy);
+        let (client, host, mode, losses, task) = link().await;
         let stats = client.stats().await.unwrap().unwrap();
         assert!(stats.roundTrip.unwrap() >= Duration::from_millis(20));
 
@@ -156,4 +177,187 @@ async fn lossyLinkThenOutage() {
     })
     .await
     .unwrap();
+}
+
+#[cfg(feature = "input")]
+#[tokio::test]
+#[ignore = "real WebRTC hold test, defaults to 60 seconds"]
+async fn inputHold() {
+    use std::{collections::VecDeque, num::NonZeroU64};
+    use yuki_remote_core::input::*;
+    let seconds = std::env::var("YUKI_HOLD_SECONDS").map_or(60, |s| s.parse::<u64>().unwrap());
+    assert!((2..=3600).contains(&seconds));
+    let run = async {
+        let (client, host, mode, losses, task) = link().await;
+        let access = SessionAccess::negotiate(&[Input], &[Input], &[Input]).unwrap();
+        let id = NonZeroU64::MIN;
+        let mut sender = Sender::new(id);
+        let (tx, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        let receiver = Receiver::new(&host, &access, id, Duration::from_secs(2), move |action| {
+            tx.send((Instant::now(), action)).unwrap()
+        })
+        .unwrap();
+        let key = Event::Key {
+            usage: 26,
+            down: true,
+        };
+        mode.send_replace(Condition::InputLoss);
+        sender.send(&client, Lane::Control, key).await.unwrap();
+        assert!(
+            receiver
+                .receive(Lane::Control, &host.receive().await.unwrap())
+                .unwrap()
+        );
+        let (start, down) = actions.recv().await.unwrap();
+        assert_eq!(down, Action::Dispatch(key));
+        let mut pad = Gamepad::default();
+        pad.set(PadButton::South, true);
+        pad.axes[1] = 12345;
+        let heldPad = Event::Gamepad {
+            slot: 3,
+            state: pad,
+        };
+        sender.send(&client, Lane::Control, heldPad).await.unwrap();
+        assert!(
+            receiver
+                .receive(Lane::Control, &host.receive().await.unwrap())
+                .unwrap()
+        );
+        assert_eq!(actions.recv().await.unwrap().1, Action::Dispatch(heldPad));
+        let mut tick = tokio::time::interval(Duration::from_millis(10));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut pending = VecDeque::new();
+        let mut sent = Vec::new();
+        let mut ctrl = Vec::new();
+        let mut motion = Vec::new();
+        let mut arrived = 0;
+        let mut full = 0;
+        let mut buffer = MouseBuffer::default();
+        let mut finalPoint = None;
+        let mut sum = 0i64;
+        let mut expected = 0i64;
+        let mut latest = None;
+        loop {
+            enum Step {
+                Tick,
+                Control(Vec<u8>),
+                Motion(Vec<u8>),
+            }
+            let step = tokio::select! {
+                _ = tick.tick(), if finalPoint.is_none() => Step::Tick,
+                bytes = host.receive() => Step::Control(bytes.unwrap()),
+                bytes = host.receiveMotion() => Step::Motion(bytes.unwrap()),
+            };
+            match step {
+                Step::Tick => {
+                    let n = sent.len() as u32;
+                    for i in 0..10 {
+                        let sample = n * 10 + i;
+                        assert!(buffer.push(Event::Pointer(Point {
+                            x: sample as u16,
+                            y: (sample >> 16) as u16
+                        })));
+                    }
+                    let (lane, event) = buffer.poll().unwrap();
+                    sent.push(Instant::now());
+                    if !sender.send(&client, lane, event).await.unwrap() {
+                        full += 1;
+                    }
+                    if n.is_multiple_of(10) {
+                        pending.push_back(Instant::now());
+                        if n.is_multiple_of(100) {
+                            sender.sendSnapshot(&client).await.unwrap();
+                        } else {
+                            sender
+                                .send(&client, Lane::Control, Event::Relative { dx: 11, dy: -3 })
+                                .await
+                                .unwrap();
+                            expected += 11;
+                        }
+                    }
+                    if start.elapsed() >= Duration::from_secs(seconds) {
+                        let (lane, event) = buffer.finish().unwrap();
+                        pending.push_back(Instant::now());
+                        sender.send(&client, lane, event).await.unwrap();
+                        finalPoint = Some(event);
+                    }
+                }
+                Step::Control(bytes) => {
+                    assert!(receiver.receive(Lane::Control, &bytes).unwrap());
+                    ctrl.push(pending.pop_front().unwrap().elapsed().as_micros());
+                }
+                Step::Motion(bytes) => {
+                    arrived += 1;
+                    if receiver.receive(Lane::Motion, &bytes).unwrap() {
+                        let Event::Pointer(p) =
+                            Packet::decode(Lane::Motion, &bytes).unwrap().event()
+                        else {
+                            panic!()
+                        };
+                        let index = ((p.y as usize) << 16 | p.x as usize) / 10;
+                        motion.push(sent[index].elapsed().as_micros());
+                    }
+                }
+            }
+            while let Ok((_, action)) = actions.try_recv() {
+                match action {
+                    Action::Dispatch(Event::Relative { dx, dy: -3 }) => sum += i64::from(dx),
+                    Action::Dispatch(e @ Event::Pointer(_)) => latest = Some(e),
+                    other => panic!("unexpected action during hold: {other:?}"),
+                }
+            }
+            if finalPoint.is_some() && pending.is_empty() {
+                break;
+            }
+        }
+        assert_eq!(sum, expected);
+        assert_eq!(latest, finalPoint);
+        let up = Event::Key {
+            usage: 26,
+            down: false,
+        };
+        let sentUp = Instant::now();
+        sender.send(&client, Lane::Control, up).await.unwrap();
+        assert!(
+            receiver
+                .receive(Lane::Control, &host.receive().await.unwrap())
+                .unwrap()
+        );
+        let (released, action) = actions.recv().await.unwrap();
+        assert_eq!(action, Action::Dispatch(up));
+        println!("key up latency {:?}", released.duration_since(sentUp));
+        let outage = Instant::now();
+        mode.send_replace(Condition::Offline);
+        let (end, action) = timeout(Duration::from_secs(3), actions.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(action, Action::Release(vec![heldPad]));
+        let delay = end.duration_since(outage);
+        assert!(delay >= Duration::from_millis(1950));
+        let drops = losses.load(Ordering::Relaxed);
+        assert!(drops > 0);
+        println!(
+            "held before outage {:?}, release {:?}, UDP drops {drops}, samples {}, motion attempted {} full {full} received before final {arrived}, dx {sum}",
+            outage.duration_since(start),
+            delay,
+            sent.len() * 10,
+            sent.len()
+        );
+        for (label, values) in [("control", &mut ctrl), ("motion", &mut motion)] {
+            values.sort_unstable();
+            println!(
+                "{label} accepted {} median {} us p95 {} us max {} us",
+                values.len(),
+                values[values.len() / 2],
+                values[values.len() * 95 / 100],
+                values.last().unwrap()
+            );
+        }
+        task.abort();
+        tokio::try_join!(client.close(), host.close()).unwrap();
+    };
+    timeout(Duration::from_secs(seconds + 20), run)
+        .await
+        .unwrap();
 }
