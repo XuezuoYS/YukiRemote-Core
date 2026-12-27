@@ -1,8 +1,15 @@
 # 媒体层接入与分发
 
+| 需求 | Cargo 功能 |
+| --- | --- |
+| 帧率调度、码率控制、播放策略 | `media` |
+| WebRTC 轨道和 RTCP 反馈 | `streaming` |
+| 原生编解码与 Windows 采集设备 | `ffmpeg` |
+| Windows 端到端回环 | `streaming,ffmpeg`，联合输入时另加 `input` |
+
 ## 安装包
 
-Windows x64 完整版把动态库和使用它们的程序放在同一目录。用户无需安装 FFmpeg、修改 PATH 或下载命令行工具。硬件编解码仍需兼容的显卡驱动。只做终端或信令时关闭 `ffmpeg`。启用原生编解码的程序启动前必须备齐 DLL。
+Windows x64 发布包应把运行库放在程序同一目录，用户无需自行安装 FFmpeg。硬件编解码仍需兼容的显卡驱动。只做终端或信令时关闭 `ffmpeg`。启用原生编解码的程序启动前必须备齐 DLL。
 
 开发者使用 FFmpeg 8 共享版 SDK，设置 `FFMPEG_DIR` 指向含 include、lib、bin 的目录。Windows 也可以把 [FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds/releases) 的 Win64 LGPL shared 8.1 压缩包放进 runtime，解压后保留原目录名。构建时不自动联网。
 
@@ -12,29 +19,32 @@ cargo build --locked --features ffmpeg,streaming
 ./scripts/prepareMedia.ps1 -Destination dist/media
 ```
 
-打包脚本只接受指定 SHA-256 的压缩包，将 avcodec-62、avutil-60、swresample-6 三个 DLL、许可证和校验清单放入新目录。上游同名资产会更新，发布时保存确切版本。升级时一起核对头文件、导入库、动态依赖、来源和许可，再更新脚本。自选 SDK 要单独核查依赖。
+[打包脚本](../scripts/prepareMedia.ps1)只接受指定 SHA-256 的压缩包，将 avcodec-62、avutil-60、swresample-6 三个 DLL、许可证和校验清单放入新目录。上游同名资产会更新，发布时保存确切版本。升级时一起核对头文件、导入库、动态依赖、来源和许可，再更新脚本。自选 SDK 要单独核查依赖。
 
 公开分发前按 [FFmpeg 官方清单](https://ffmpeg.org/legal.html) 检查构建参数，禁用 GPL 和 nonfree，核对外部库、专利及目标地区要求。在下载页与应用中注明使用 FFmpeg，附齐对应许可文本、可获取的匹配源码、修改和构建说明，允许用户替换兼容动态库并调试修改。脚本只负责准备运行文件。
 
 ## 一次会话
 
-1. 双方先协商能力和同一种视频格式。用 `Tracks::new(&access, video, audio)` 设置 `NetworkConfig.tracks` 后再发起或应答。默认关闭。重连时重新授权并重建编解码器和反馈状态。
+1. 轨道默认关闭。按[会话约定](signaling.md)确认权限。使用视频时另行约定格式。用 `Tracks::new(access, video, audio)` 配置 `NetworkConfig.tracks` 后再发起或应答，`access` 为 `&SessionAccess`。重连时重新授权并重建编解码器和反馈状态。
 2. 采集方用单调时钟记录采集时间。把原始帧送入 `FrameScheduler::offer`，定期用 `update` 提交各阶段可持续上限，用 `take` 取未过期的新帧。降帧立即生效，恢复时每秒最多增加 5 FPS。避免积压，也不补重复帧。
 3. 在独立媒体线程上创建并使用同步的 `Codec` 或 `AdaptiveEncoder`。每次 push 可能返回零到多个结果，依次发送。结束时用 finish 排空。音频和视频分开收发，避免阻塞控制消息。
 4. `sendVideo` 和 `sendAudio` 每次提交一个完整编码单元。RTP 时间戳取同一采集时间轴换算后的低 32 位，接收端按轨道处理回绕。每个连接按轨道持续读取，视频重排和丢包检测由 `receiveVideo` 驱动。
-5. 发送端定期调用 `videoFeedback(queue)`，传入实测排队时长。有新 RTCP 报告时将结果交给 `AdaptiveEncoder::adapt`，按丢包、排队和相对基线的 ICE 往返延迟调整目标。两份报告之间收到至少两次关键帧请求时也降码率。没有新报告就维持原值。`adapt` 返回的尾包要在下一帧前发完。
+5. 调用 `videoFeedback(queue)` 传入实测排队时间。有新报告时交给 `AdaptiveEncoder::adapt` 或 `adaptSurface`，下一帧前发完返回的尾包。没有新报告时维持原值。
 
 | 轨道 | 原始输入 | 编码单元 | 时钟 |
 | --- | --- | --- | --- |
 | 视频 | 紧密排列的 8 位 NV12，宽高为偶数 | H.264 或 HEVC Annex B，AV1 低开销 OBU，上限 8 MiB | 90 kHz |
 | 音频 | 双声道交错 S16，每声道 960 个样本 | Opus，20 ms，最多 1275 字节 | 48 kHz |
 
-Windows 的 NVIDIA 路径使用 NVENC 和 CUDA，AMD 使用 AMF 和 D3D11VA。为避免部分驱动改变画面尺寸，AMD AV1 暂要求宽为 64 的倍数、高为 16 的倍数。1920×1080 可协商 HEVC 或 H.264。没有可用设备时返回错误，不自动切换软解。
+普通硬件编解码路径使用 NVIDIA NVENC/CUDA 或 AMD AMF/D3D11VA。Windows 桌面回环两种显卡都用 D3D11VA 解码。为避免部分驱动改变画面尺寸，AMD AV1 暂要求宽为 64 的倍数、高为 16 的倍数。1920×1080 可协商 HEVC 或 H.264。没有可用设备时返回错误，不自动切换软解。
+
 ## GPU 帧和调码
 
 - 主存输入使用 `Codec::videoEncoder` 或 `AdaptiveEncoder::new`。硬解后要直接转码时，用 `GpuDecoder::push` 取得 `GpuFrame`。首帧用于创建 `Codec::surfaceEncoder` 或 `AdaptiveEncoder::fromSurface`，随后将首帧和后续帧都交给 `pushSurface`。结束时依次排空解码器和编码器。
 - 表面直传要求同一硬件帧池、NV12 和相同画面尺寸。提交后尽快释放帧，避免耗尽解码表面。解码器或帧池更换后重建编码器。此路径不把原始像素下载到主存，仍有压缩包复制，也不保证驱动内部完全没有设备间复制。Windows 桌面路径也可直接使用 D3D11 表面。
 - 表面调码使用 `adaptSurface` 并传入当前帧，用帧取得表面池。同一帧只提交一次。NVENC 在同一编码上下文更新目标，实际码率随画面复杂度变化。AMF 先尝试创建新编码器，成功后切换并排空旧编码器，短时间内需要两份编码资源。创建失败时原编码器仍可用。
+
+[码率控制器](../src/media/pacing.rs)每 500 ms 最多调整一次。关键帧请求至少 2 次、丢包率达到 3%、排队达到 30 ms 或 ICE 往返时间比基线增加至少 60 ms，任一条件满足即下调约 25%。连续三个低丢包、低延迟且没有关键帧请求的窗口后上调约 10%，始终受配置上下限约束。
 
 ## 视频丢包恢复
 
@@ -46,23 +56,21 @@ Windows 的 NVIDIA 路径使用 NVENC 和 CUDA，AMD 使用 AMF 和 D3D11VA。�
 
 ## 验证
 
-[轨道测试](../tests/streaming.rs) 演示授权、回环、收发与调码。[编解码测试](../tests/codec.rs) 检查像素、时间戳和合成帧吞吐。双显卡测试要求两套驱动均可用，单卡可用测试名筛选，例如 nvidiaHevc。
+[轨道测试](../tests/streaming.rs) 演示授权、回环、收发与调码。[编解码测试](../tests/codec.rs) 检查像素、时间戳和合成帧吞吐。双显卡测试要求两套驱动均可用，单卡可按测试名筛选。下面第二条命令含短暂的低电平音频播放。
 
 ```sh
 cargo test --locked --features streaming --test streaming
 cargo test --locked --all-features --test codec --test streaming --test desktop -- --include-ignored --test-threads=1 --nocapture
 ```
 
-[GPU 图案测试](../tests/desktop.rs) 只在验收时读回图像，检查分辨率、时间戳和像素变化。单独测编解码吞吐时不包含桌面采集、网络传输或实际显示。最终帧率按[会话约定](architecture.md)验收。
+[GPU 图案测试](../tests/desktop.rs) 读回图像，检查分辨率、时间戳和像素变化。单测编解码吞吐不含桌面采集、网络传输或实际显示。最终帧率按[会话约定](architecture.md)验收。
 
 ## Windows 桌面回环
 
-[桌面示例](../examples/desktop.rs) 在两个本机 WebRTC 端点之间传输 H.264，不写入画面。默认使用 GPU 生成的 2560×1440 动态图案，只有显式传入 `--desktop` 才采集桌面。运行时会显示预览窗口，注意桌面中的敏感内容。
+[桌面示例](../examples/desktop.rs) 在两个本机 WebRTC 端点之间传输 H.264，不保存画面。默认使用 GPU 生成的 2560×1440 动态图案，只有显式传入 `--desktop` 才采集桌面。运行时会显示预览窗口，注意桌面中的敏感内容。
 
 ```powershell
 cargo run --locked --release --features streaming,ffmpeg --example desktop
-cargo run --locked --release --features streaming,ffmpeg --example desktop -- --weak
-cargo run --locked --release --features streaming,ffmpeg --example desktop -- --desktop
 cargo run --locked --release --features streaming,ffmpeg --example desktop -- --desktop --weak
 ```
 
@@ -73,12 +81,11 @@ cargo run --locked --release --features streaming,ffmpeg --example desktop -- --
 
 ## 动态画质
 
-`Run::sendWith` 在采集线程读取最新的 `Target`。客户端可通过 `tokio::sync::watch` 传递用户选择，回调只读当前值，避免阻塞采集。原有 `Run::send` 沿用初始设置。
+`Run::sendWith` 在采集线程读取最新的 `Target`。`Target::fit` 接受宽高各 2 到 8192 像素、1 到 480 FPS、10,000 到 500,000,000 bit/s。硬件可能有更严格的限制。客户端可通过 `tokio::sync::watch` 传递用户选择，回调只读当前值，避免阻塞采集。原有 `Run::send` 沿用初始设置。
 
 - 宽高是画面边界。保持源比例，取偶数尺寸，不放大。2560×1440 的上限遇到 1920×1080 桌面时，实际编码为 1920×1080。尺寸变化时在 GPU 上缩放，替换表面池和编码器，接收端调整交换链，不重连。
-- 帧率是每秒最多采集的帧数。调整帧率会更新调度周期和编码器参数。在两次采集间准备新表面池和编码器，先排空旧包再发送新帧。静态桌面要等下一次画面变化才能看到效果。
+- 帧率是每秒最多采集的帧数。调整帧率会更新调度周期和编码器参数。需要重建时在采集间隔准备新编码器，先排空旧包再发送新帧。静态桌面要等下一次画面变化才能看到效果。
 - 码率单位为 bit/s。只改码率时保持画面尺寸和调度周期，重设自适应上限。NVENC 就地更新码率，AMF 需要重建编码器，异步队列深度设为 1。拥塞反馈在送出当前帧后处理，从后续帧起降低目标。用相邻统计的字节增量乘 8 再除以秒数，可以得到编码输出码率。
-- 更新前先用 `Target::fit` 校验数值和源尺寸，再检查所选硬件的对齐和编码能力。设备或格式不支持时返回错误。
 
 手动验证可以在终端运行下列命令。启动后输入 `1280x720@60,8000000` 并回车，随后可继续输入新参数。合成图案的源尺寸固定为 2560×1440。
 
@@ -99,9 +106,9 @@ cargo run --locked --release --features streaming,ffmpeg --example desktop -- --
 | 游戏 `Game` | `--mode=game` | 6 ms | 立即显示，画面可能领先声音 |
 | 影音 `Cinema` | `--mode=cinema` | 12 ms | 等待音频，最长 80 ms |
 
-两种模式都用设备排队采样数估算播放时刻。视频落后超过 90 ms 时只解码、不显示。音频时钟过期或没有音轨时，视频独立运行。音画偏差取估算播放时刻与 Present 返回时刻之差的绝对值，未计入扬声器和屏幕响应。
+两种模式都用设备排队采样数估算播放时刻。视频落后超过 90 ms 时只解码、不显示。音频时钟超过 150 ms 未更新或没有音轨时，视频独立运行。音画偏差取估算播放时刻与 Present 返回时刻之差的绝对值，未计入扬声器和屏幕响应。
 
-## 联合复测
+## 音频和变档复测
 
 ```powershell
 cargo test --locked --features ffmpeg --test audio -- --ignored --nocapture
@@ -109,7 +116,7 @@ cargo run --locked --release --features streaming,ffmpeg --example desktop -- --
 cargo run --locked --release --features streaming,ffmpeg --example desktop -- --audio --weak --vary --seconds=600
 ```
 
-第一条命令会短暂播放低电平测试音并在内存中检查系统回环。第二条采集真实系统混音。第三条只用合成音视频。示例的播放端均采用静音探测。`--seconds` 接受 4 到 3600 秒。`--vary` 按时长四等分、每段最长 30 秒循环切换四档目标，不能与手动设置同时使用。
+第一条命令会短暂播放低电平测试音并在内存中检查系统回环。第二条采集真实系统混音。第三条只用合成音视频。桌面示例的播放端采用静音探测。`--seconds` 接受 4 到 3600 秒。`--vary` 每段秒数取总秒数除以 4 后向下取整，最长 30 秒，循环切换下列四档，不能与手动设置同时使用。
 
 | 目标画面 | FPS | 码率 |
 | --- | ---: | ---: |
@@ -118,13 +125,13 @@ cargo run --locked --release --features streaming,ffmpeg --example desktop -- --
 | 1280×720 | 60 | 5 Mbps |
 | 1920×1080 | 75 | 16 Mbps |
 
-检查发送帧数、接收端尺寸变化、呈现帧数、音频补偿块数、同步偏差与进程资源。变档测试的平均帧率会混合多个目标，固定 90 FPS 的吞吐测试应关闭 `--vary`。
+固定 90 FPS 吞吐测试应关闭 `--vary`。变档测试另查尺寸变化、音频补偿、同步偏差和进程资源。
 
 ## 回归验证
 
 - 在同一设备、相近负载下，分别用两种模式跑固定画质和动态画质。示例参数为 `--amd --audio --weak --mode=game --seconds=16`。去掉 `--amd` 测 NVIDIA，加上 `--vary` 测变档。记录显卡、驱动、后台负载和网络条件。
 - 预览窗口会提前显示黑帧，统计从首个视频帧开始。首帧时间以会话起点为准。稳态延迟排除首秒采集的帧。对照采集、发送、接收、解码、呈现计数，区分采集不足、传输丢失和同步丢帧。
-- `maxSwitchUs` 记录发送端显式换档的最长处理时间。每次换档后按采集时间取一秒，分别查看最长呈现间隔和最高延迟。两项包含重传及接收端等待，不能直接当成编码器耗时。
+- `maxSwitchUs` 记录发送端显式变档的最长处理时间。每次变档后按采集时间取一秒，分别查看最长呈现间隔和最高延迟。两项包含重传及接收端等待，不能直接当成编码器耗时。
 - 回环覆盖本机链路。发布前还要用真实桌面跨设备验证公网直连和中继，复测持续拥塞、音频端点切换、显示器变化与长时间运行。
 
 ## 音视频与输入联合复测

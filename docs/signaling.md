@@ -23,7 +23,7 @@ yuki-remote-core = { path = "../YukiRemote-Core", default-features = false, feat
 
 ## JSON v1
 
-每条消息都是一个完整的 UTF-8 JSON 对象。传输层先限制帧长，再解码并核对消息方向。不要把底层 Serde 反序列化成功当成校验通过。当前版本拒绝未知字段、无效编号、重复权限和空权限列表。
+一帧一个 UTF-8 JSON 对象。传输层先限制帧长，再用 `Message::decode` 检查版本、字段和负载。直接用 Serde 会跳过部分检查。解码成功后还要核对身份、消息方向和会话状态。
 
 ```json
 {
@@ -40,29 +40,48 @@ yuki-remote-core = { path = "../YukiRemote-Core", default-features = false, feat
 }
 ```
 
-- 账号、设备、请求和会话编号分别使用不同类型，均为非零的 32 位小写十六进制字符串。编号本身不证明身份。
-- 每个方向的序号从 1 开始，逐条加 1，小于 2 的 53 次方。传输层须保证每个方向可靠有序。
+- 账号、设备、请求和会话编号分别使用不同类型，均用 32 个小写十六进制字符，表示非零的 128 位整数。
+- 每个会话的两个方向独立计数，序号从 1 开始，逐条加 1，小于 2 的 53 次方。传输层须保证每个方向可靠有序。
 - JSON 整帧上限 800 KiB，身份消息上限 40 KiB。解码后的 SDP 上限 128 KiB。每个方向最多 128 条增量候选，每条最多 2048 字节。
-- 生产环境使用受保护的连接。禁止把认证材料、消息正文、SDP、候选地址或中继凭据写入日志。
+- 权限名为 `video`、`audio`、`input`、`files`、`terminal`。权限列表不能为空或重复。无人值守由配对授权的 `unattended` 单独表示。
+- 生产环境使用经过身份验证的加密连接。禁止把认证材料、消息正文、SDP、候选地址或中继凭据写入日志。
 
 ## 账号、设备和配对
 
-身份消息以 `identity.request` 或 `identity.response` 区分方向。请求含 `id` 和 `action`，响应含同一 `id` 和 `result`。Server 只接受请求。Client 只接受已认证服务端的响应。
+身份消息放在 `body.identity` 中。Server 只接收 `request`，Client 只接收可信服务端的 `response`。请求含 `id`、`action`，响应含 `id`、`result`。请求号用于关联同一次操作。配对提示和撤销通知可能由服务端主动发出。
 
-1. 用户登录用 `Login`，已登记设备认证用 `Authenticate`。服务端返回 `Challenge`，客户端以同一请求号提交 `Prove`。认证实现负责校验证明、时限和一次性使用，成功后返回 `Authenticated`。Core 不验证凭据。
-2. 控制端发 `Pair`，服务端从已认证连接确定控制设备，向目标设备发 `PairPrompt`。只有指定被控端可以在有效期内回复 `ApprovePair` 或 `RejectPair`。服务端核对请求号、账号、双方设备和当前策略。用 `Grant::permits` 检查范围，无人值守必须单独同意。
-3. 保存授权成功后通知双方 `Paired`。失败用 `Failed`，不回传内部错误详情。账号登录不能代替配对。
-4. `RevokeDevice` 经校验后撤销设备，通知相关端 `DeviceRevoked`，结束关联会话。退出使用 `Logout` 和 `LoggedOut`。凭据、挑战和配对请求的存储与过期清理由 Server 负责。
+| 操作 | 请求 | 响应 |
+| --- | --- | --- |
+| 账号登录、设备认证 | `login`、`authenticate`、`prove` | `challenge`、`authenticated` |
+| 配对 | `pair`、`approvePair`、`rejectPair` | `pairPrompt`、`paired` |
+| 撤销设备、退出 | `revokeDevice`、`logout` | `deviceRevoked`、`loggedOut` |
+| 失败 | — | `failed`，原因见 [Failure](../src/signaling/identity.rs) |
+
+```json
+{"version":1,"body":{"identity":{"request":{"id":"00000000000000000000000000000001","action":{"login":{"account":"alice","device":"ffffffffffffffffffffffffffffffff"}}}}}}
+```
+
+`account` 登录名上限 256 字节，`method` 上限 64 字节，`challenge` 上限 4096 字节，`proof` 上限 16 KiB。以上文本不能全为空白或包含控制字符。挑战和配对提示的 `expiresInSeconds` 必须大于零。
+
+- 认证服务把挑战绑定到连接、设备和请求号，校验证明、时限和一次性使用。Core 只验证格式。
+- 配对时从已认证连接确定控制设备。只接受指定被控端在有效期内的答复。核对请求号、账号、设备和策略，用 `requested.permits(&approved)` 限制授权范围。持久化成功后再通知双方。
+- 设备撤销后拒绝新会话，通知在线端并结束相关会话。服务端清理失效凭据、挑战和配对请求。失败响应不应包含内部错误详情。
 
 ## 单轮会话
 
-1. 双方使用同一个全新会话编号。按控制端、被控端的固定顺序创建 `Session`。调用方核对当前授权，限制最大时长并安排定时检查。Server 需要防止重建已结束的会话编号。
-2. 本端发送用 `outgoing`，接收或中转用 `apply`。发送方身份来自已验证的连接或可信转发端。不要用消息里的 `from` 自证身份。中转端只转交已通过检查的原消息。
-3. 控制端发 `Invite`，被控端发 `Accept` 或 `Reject`。确认权限不得超出请求和本地上限。通过 `accepted` 获取协商结果，用于配置轨道。
+1. 每轮使用全新会话编号。按控制端、被控端的固定顺序创建 `Session`。调用方核对当前授权，限制最大时长并安排定时检查。Server 需要防止重建已结束的会话编号。
+2. 端点发送用 `outgoing`，接收或中转用 `apply`。两者都会推进本地状态，同一消息在同一实例只处理一次。发送方身份来自已验证的连接或可信转发端。不要用消息里的 `from` 自证身份。中转端只转交已通过检查的原消息。
+3. 控制端发 `Invite`，被控端发 `Accept` 或 `Reject`。邀请至少有一项能力符合本地策略。被控端通过 `Accept` 确认的每项权限都必须在请求和本地策略内。通过 `accepted` 获取协商结果，用于配置轨道。
 4. 双方事先约定由哪一端发 `Offer`，另一端回 `Answer`。每端发出自己的 SDP 后才可发送 `Candidate`，用 `CandidatesDone` 结束本方向的候选交换。完整 SDP 可跳过增量候选。中转不按信令连接的地址族过滤候选。
-5. 本地 WebRTC 建连成功后各发一次 `Connected`。双方确认后才能从 `active` 取得操作权限。执行每种操作还要核对对应的 `Capability`。
+5. 交换完 Offer 和 Answer 后，本地 WebRTC 建连成功的端点各发一次 `Connected`。发出确认后本端停止发送候选。双方确认后才能从 `active` 取得操作权限。执行每种操作还要核对对应的 `Capability`。
 6. 任一端可发 `Close`，被控端可发 `Revoke`。本地断线、管理员撤销等情况调用 `end`。到期时调用 `phase(now)` 触发过期。状态机不自带计时线程，结束时调用方须同时停止输入、媒体和连接。
 7. 发送失败、序号缺失或连接丢失时结束本轮。重连须重新核对权限、更换会话编号和输入代次，不能复用旧的 SDP、候选或输入快照。
+
+### 接入边界
+
+- 会话阶段依次为 `New → Invited → Accepted → Offered → Connecting → Active`，结束后进入 `Ended`。拒绝、关闭、过期、撤销和断线分别保留首次结束原因。
+- 信令版本、输入能力版本和媒体格式是三件独立的事。现有 JSON 消息没有携带编码偏好、输入代次、TURN 凭据或设备在线列表。端点需另行约定，扩展协议时同步更新 Core 和兼容测试。
+- 身份消息的 `id` 用于关联请求，不提供去重或防重放。`DeviceRevoked` 作用于设备，`Signal::Revoke` 只结束对应会话。
 
 ## 离线复测
 

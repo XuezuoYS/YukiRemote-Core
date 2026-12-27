@@ -1,6 +1,6 @@
 # YukiRemote Core
 
-可裁剪的 Rust 远控 SDK，供桌面、安卓模拟器和无界面终端复用。当前提供会话能力协商、WebRTC 数据通道、音视频轨道、硬件编解码与帧率和码率控制。设备认证、信令服务和平台输入由接入方提供。
+可裁剪的 Rust 远控 SDK。服务端可单独复用会话和信令，端点按需接入 WebRTC、音视频和输入。账号认证、授权存储及平台输入注入由接入方实现。
 
 - [核心模块与会话约定](docs/architecture.md) 划分模块职责，约定连接、输入和帧率行为。
 - [会话与信令](docs/signaling.md) 说明账号、认证、配对、会话生命周期及 Server 轻量接入。
@@ -25,6 +25,8 @@
 
 ## 本机验证
 
+Server 接入先跑[信令内存测试](docs/signaling.md#离线复测)。下面的网络示例和测试会使用本机回环端口。
+
 ```sh
 cargo run --locked --features network --example loopback
 ```
@@ -33,6 +35,8 @@ cargo run --locked --features network --example loopback
 
 | 测试 | 覆盖范围 |
 | --- | --- |
+| [会话](tests/session.rs)与 [JSON](tests/signalingJson.rs) | 身份消息、授权、信令顺序和三方转发 |
+| [输入](tests/inputNetwork.rs)、[调度](tests/inputSchedule.rs)和[恢复](tests/inputRecovery.rs) | 能力协商、拥塞、乱序、快照和释放 |
 | [连接与输入](tests/network.rs) | 双栈连接、候选交换、消息边界、超时、授权与重连 |
 | [网络穿透](tests/traversal/main.rs) | 本机 STUN、TURN/UDP、[NAT 模拟](tests/traversal/nat.rs) 和 [TURN/TLS 回退](tests/traversal/tls.rs) |
 | [弱网](tests/weakNetwork.rs) | 延迟、抖动、丢包、断网和独立输入释放 |
@@ -43,7 +47,8 @@ cargo run --locked --features network --example loopback
 
 ```sh
 cargo test --locked --no-default-features
-cargo test --locked --features network
+cargo test --locked --features json --lib --test session --test signalingJson
+cargo test --locked --features network,input
 cargo test --locked --all-features --all-targets
 cargo test --locked --all-features --doc
 cargo clippy --locked --all-features --all-targets -- -D warnings
