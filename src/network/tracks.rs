@@ -47,6 +47,7 @@ impl From<crate::media::ffmpeg::VideoCodec> for VideoFormat {
 }
 #[derive(Default, Clone, Copy)]
 pub struct Tracks {
+    pub(super) retransmit: bool,
     video: Option<VideoFormat>,
     audio: bool,
 }
@@ -60,7 +61,16 @@ impl Tracks {
         {
             return Err(NetworkError::AccessDenied);
         }
-        Ok(Self { video, audio })
+        Ok(Self {
+            video,
+            audio,
+            retransmit: false,
+        })
+    }
+    /// Negotiate bounded RTP retransmission on paths with a short enough RTT.
+    pub fn withRetransmission(mut self) -> Self {
+        self.retransmit = self.video.is_some();
+        self
     }
     pub(super) fn engine(self) -> Result<MediaEngine> {
         let mut engine = MediaEngine::default();
@@ -73,6 +83,15 @@ impl Tracks {
                 .register_codec(codec, kind)
                 .map_err(|e| NetworkError::Transport(Box::new(e)))?;
         }
+        if self.retransmit {
+            engine.register_feedback(
+                RTCPFeedback {
+                    typ: "nack".into(),
+                    parameter: String::new(),
+                },
+                RtpCodecKind::Video,
+            );
+        }
         Ok(engine)
     }
     pub(super) fn prepare(self) -> (Incoming, Streams) {
@@ -81,8 +100,8 @@ impl Tracks {
         (
             Incoming { video, audio },
             Streams {
-                video: self.video.map(|f| Stream::new(Some(f), v)),
-                audio: self.audio.then(|| Stream::new(None, a)),
+                video: self.video.map(|f| Stream::new(Some(f), v, self.retransmit)),
+                audio: self.audio.then(|| Stream::new(None, a, false)),
             },
         )
     }
@@ -156,7 +175,7 @@ struct Stream {
     lastPli: Mutex<u32>,
     feedback: std::sync::OnceLock<(Remote, u32)>,
     lastRequest: Mutex<Option<Instant>>,
-    lastReport: Mutex<Option<u64>>,
+    lastReport: Mutex<(Option<u64>, u32)>,
     sequence: Mutex<u16>,
     reader: Mutex<Reader>,
 }
@@ -172,7 +191,11 @@ pub struct MediaFrame {
     pub data: Vec<u8>,
 }
 impl Stream {
-    fn new(format: Option<VideoFormat>, incoming: mpsc::Receiver<Remote>) -> Self {
+    fn new(
+        format: Option<VideoFormat>,
+        incoming: mpsc::Receiver<Remote>,
+        retransmit: bool,
+    ) -> Self {
         let (kind, codec) = parameters(format);
         let ssrc = rand::random::<u32>().max(1);
         let track = MediaStreamTrack::new(
@@ -197,13 +220,13 @@ impl Stream {
             lastPli: Mutex::new(0),
             feedback: Default::default(),
             lastRequest: Mutex::new(None),
-            lastReport: Mutex::new(None),
+            lastReport: Mutex::new((None, 0)),
             sequence: Mutex::new(rand::random()),
             reader: Mutex::new(Reader {
                 incoming,
                 remote: None,
                 assembly: Default::default(),
-                reorder: Default::default(),
+                reorder: reorder::Reorder::new(retransmit),
             }),
         }
     }
@@ -226,6 +249,10 @@ impl Stream {
         let packets = payload::split(self.format, data)?;
         let count = packets.len();
         for (i, payload) in packets.into_iter().enumerate() {
+            // Large desktop IDRs can overflow the local UDP queue in one burst.
+            if i > 0 && i % 32 == 0 {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
             let header = rtp::Header {
                 version: 2,
                 ssrc: self.ssrc,
@@ -300,6 +327,9 @@ impl Stream {
     }
 }
 impl Connection {
+    pub fn videoFormat(&self) -> Option<VideoFormat> {
+        self.peer.tracks.video.as_ref()?.format
+    }
     /// 首包后，解码器丢失参考帧时也可主动请求。与自动请求共享限频。
     pub async fn requestKeyframe(&self) -> Result<()> {
         let track = self
@@ -358,12 +388,18 @@ impl Connection {
                 let remote = &stats.received_rtp_stream_stats;
                 if remote.rtp_stream_stats.ssrc != video.ssrc
                     || stats.round_trip_time_measurements == 0
-                    || *last == Some(remote.packets_received)
+                    || last.0 == Some(remote.packets_received)
                 {
                     continue;
                 }
-                *last = Some(remote.packets_received);
+                let count = report
+                    .outbound_rtp_streams()
+                    .find(|s| s.sent_rtp_stream_stats.rtp_stream_stats.ssrc == video.ssrc)
+                    .map_or(last.1, |s| s.pli_count);
+                let pictureLossRequests = count.wrapping_sub(last.1);
+                *last = (Some(remote.packets_received), count);
                 return Ok(Some(crate::media::Feedback {
+                    pictureLossRequests,
                     lossPermille: (stats.fraction_lost * 1000.).round() as u16,
                     queue,
                     roundTrip: self.stats().await?.and_then(|p| p.roundTrip),

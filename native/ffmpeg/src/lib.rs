@@ -1,4 +1,6 @@
 //! Safe ownership boundary for one FFmpeg 8 codec context per session.
+#[cfg(windows)]
+pub mod desktop;
 use std::{
     ffi::{CStr, c_char, c_int, c_void},
     ptr::NonNull,
@@ -52,7 +54,7 @@ unsafe extern "C" {
         out: *mut *mut c_void,
         format: c_int,
         amd: c_int,
-        encode: c_int,
+        mode: c_int,
         width: c_int,
         height: c_int,
         fps: c_int,
@@ -60,6 +62,7 @@ unsafe extern "C" {
         source: *const c_void,
     ) -> c_int;
     fn yukiSurface(ctx: *mut c_void, out: *mut *mut c_void) -> c_int;
+    fn yukiPts(frame: *const c_void) -> i64;
     fn yukiRelease(frame: *mut c_void);
     fn yukiSubmitSurface(ctx: *mut c_void, frame: *const c_void, key: c_int) -> c_int;
     fn yukiRate(ctx: *mut c_void, bitrate: c_int) -> c_int;
@@ -74,10 +77,14 @@ pub enum Error {
     InvalidInput,
     Finished,
     Native(i32),
+    #[cfg(windows)]
+    Windows(i32),
 }
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            #[cfg(windows)]
+            Self::Windows(hr) => write!(f, "Windows graphics error {hr:#010x}"),
             Self::Native(code) => {
                 let mut buf = [0; 256];
                 // SAFETY: FFmpeg writes a terminated string into the bounded buffer on success.
@@ -109,6 +116,13 @@ pub struct Codec {
     ctx: NonNull<c_void>,
     finished: bool,
 }
+#[repr(i32)]
+enum Mode {
+    Decode,
+    Encode,
+    #[cfg(windows)]
+    DecodeD3d11,
+}
 impl Codec {
     pub fn videoEncoder(cfg: VideoConfig) -> Result<Self, Error> {
         Self::encoder(cfg, None)
@@ -132,7 +146,7 @@ impl Codec {
         Self::open(
             cfg.codec as i32,
             cfg.hardware,
-            true,
+            Mode::Encode,
             [
                 cfg.width as i32,
                 cfg.height as i32,
@@ -143,22 +157,28 @@ impl Codec {
         )
     }
     pub fn videoDecoder(codec: VideoCodec, hardware: Hardware) -> Result<Self, Error> {
-        Self::open(codec as i32, hardware, false, [0; 4], None)
+        Self::open(codec as i32, hardware, Mode::Decode, [0; 4], None)
     }
     pub fn opusEncoder(bitrate: u32) -> Result<Self, Error> {
         if !(6000..=510000).contains(&bitrate) {
             return Err(Error::InvalidInput);
         }
-        Self::open(3, Hardware::Nvidia, true, [0, 0, 0, bitrate as i32], None)
+        Self::open(
+            3,
+            Hardware::Nvidia,
+            Mode::Encode,
+            [0, 0, 0, bitrate as i32],
+            None,
+        )
     }
     pub fn opusDecoder() -> Result<Self, Error> {
-        Self::open(3, Hardware::Nvidia, false, [0; 4], None)
+        Self::open(3, Hardware::Nvidia, Mode::Decode, [0; 4], None)
     }
 
     fn open(
         format: i32,
         hardware: Hardware,
-        encode: bool,
+        mode: Mode,
         [width, height, fps, bitrate]: [i32; 4],
         source: Option<&GpuFrame>,
     ) -> Result<Self, Error> {
@@ -169,7 +189,7 @@ impl Codec {
                 &mut ptr,
                 format,
                 (hardware == Hardware::Amd) as i32,
-                encode as i32,
+                mode as i32,
                 width,
                 height,
                 fps,
@@ -255,6 +275,12 @@ impl Drop for Codec {
 
 /// Owned decoder surface. Release promptly to avoid exhausting the hardware pool.
 pub struct GpuFrame(NonNull<c_void>);
+impl GpuFrame {
+    pub fn pts(&self) -> i64 {
+        // SAFETY: the owned frame is live throughout the read.
+        unsafe { yukiPts(self.0.as_ptr()) }
+    }
+}
 impl Drop for GpuFrame {
     fn drop(&mut self) {
         // SAFETY: sole owner of the cloned AVFrame.
@@ -263,6 +289,10 @@ impl Drop for GpuFrame {
 }
 pub struct GpuDecoder(Codec);
 impl GpuDecoder {
+    #[cfg(windows)]
+    pub fn d3d11(codec: VideoCodec, hardware: Hardware) -> Result<Self, Error> {
+        Codec::open(codec as i32, hardware, Mode::DecodeD3d11, [0; 4], None).map(Self)
+    }
     pub fn new(codec: VideoCodec, hardware: Hardware) -> Result<Self, Error> {
         Codec::videoDecoder(codec, hardware).map(Self)
     }

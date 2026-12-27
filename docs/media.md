@@ -22,7 +22,7 @@ cargo build --locked --features ffmpeg,streaming
 2. 采集方用单调时钟记录采集时间。把原始帧送入 `FrameScheduler::offer`，定期用 `update` 提交各阶段可持续上限，用 `take` 取未过期的新帧。降帧立即生效，恢复时每秒最多增加 5 FPS。避免积压，也不补重复帧。
 3. 在独立媒体线程上创建并使用同步的 `Codec` 或 `AdaptiveEncoder`。每次 push 可能返回零到多个结果，依次发送。结束时用 finish 排空。音频和视频分开收发，避免阻塞控制消息。
 4. `sendVideo` 和 `sendAudio` 每次提交一个完整编码单元。RTP 时间戳取同一采集时间轴换算后的低 32 位，接收端按轨道处理回绕。每个连接按轨道持续读取，视频重排和丢包检测由 `receiveVideo` 驱动。
-5. 发送端定期调用 `videoFeedback(queue)`，传入实测排队时长。有新 RTCP 报告时将结果交给 `AdaptiveEncoder::adapt`，按丢包、排队和相对基线的 ICE 往返延迟调整目标。没有新报告就维持原值。`adapt` 返回的尾包要在下一帧前发完。
+5. 发送端定期调用 `videoFeedback(queue)`，传入实测排队时长。有新 RTCP 报告时将结果交给 `AdaptiveEncoder::adapt`，按丢包、排队和相对基线的 ICE 往返延迟调整目标。两份报告之间收到至少两次关键帧请求时也降码率。没有新报告就维持原值。`adapt` 返回的尾包要在下一帧前发完。
 
 | 轨道 | 原始输入 | 编码单元 | 时钟 |
 | --- | --- | --- | --- |
@@ -33,12 +33,14 @@ Windows 的 NVIDIA 路径使用 NVENC 和 CUDA，AMD 使用 AMF 和 D3D11VA。�
 ## GPU 帧和调码
 
 - 主存输入使用 `Codec::videoEncoder` 或 `AdaptiveEncoder::new`。硬解后要直接转码时，用 `GpuDecoder::push` 取得 `GpuFrame`。首帧用于创建 `Codec::surfaceEncoder` 或 `AdaptiveEncoder::fromSurface`，随后将首帧和后续帧都交给 `pushSurface`。结束时依次排空解码器和编码器。
-- 表面直传要求同一硬件帧池、NV12 和相同画面尺寸。提交后尽快释放帧，避免耗尽解码表面。解码器或帧池更换后重建编码器。此路径不把原始像素下载到主存，仍有压缩包复制，也不保证驱动内部完全没有设备间复制。桌面采集和显示尚未接入。
+- 表面直传要求同一硬件帧池、NV12 和相同画面尺寸。提交后尽快释放帧，避免耗尽解码表面。解码器或帧池更换后重建编码器。此路径不把原始像素下载到主存，仍有压缩包复制，也不保证驱动内部完全没有设备间复制。Windows 桌面路径也可直接使用 D3D11 表面。
 - 表面调码使用 `adaptSurface` 并传入当前帧，随后仍要提交该帧。NVENC 在同一编码上下文更新目标，实际码率随画面复杂度变化。AMF 先尝试创建新编码器，成功后切换并排空旧编码器，短时间内需要两份编码资源。创建失败时原编码器仍可用。
 
 ## 视频丢包恢复
 
 首包建立序号基准。正常到达的包立即组帧。缺包时最多等待 6 ms，窗口上限 64 包，忽略重复包和已经跳过的迟到包。超时或超窗后跳过缺口，放弃受影响的帧，自动发送 RTCP PLI。解码器丢失参考帧时也可调用 `requestKeyframe`。两种请求共用 250 ms 的最短间隔。
+
+双方在建连前可用 `Tracks::withRetransmission()` 启用视频 NACK。此时首包先等 6 ms，允许关键帧头部迟到。每个缺包最多请求两次重传，最多等 45 ms，窗口为 256 包。超出等待预算仍走 PLI。适用于往返延迟较低、偶尔丢包的路径，代价是部分帧延迟增加。
 
 发送端在准备好下一帧时调用 `takeKeyframeRequest`，把返回值传给 `push` 或 `pushSurface` 的 key 参数。多个未处理请求合并一次。若读取后丢弃源帧，调用方应保留请求到下一次实际编码。
 
@@ -48,7 +50,23 @@ Windows 的 NVIDIA 路径使用 NVENC 和 CUDA，AMD 使用 AMF 和 D3D11VA。�
 
 ```sh
 cargo test --locked --features streaming --test streaming
-cargo test --locked --all-features --test codec --test streaming -- --include-ignored --test-threads=1 --nocapture
+cargo test --locked --all-features --test codec --test streaming --test desktop -- --include-ignored --test-threads=1 --nocapture
 ```
 
-合成帧吞吐不包含桌面采集、网络传输或实际显示。最终帧率按[会话约定](architecture.md)验收。
+[GPU 图案测试](../tests/desktop.rs) 只在验收时读回图像，检查分辨率、时间戳和像素变化。单独测编解码吞吐时不包含桌面采集、网络传输或实际显示。最终帧率按[会话约定](architecture.md)验收。
+
+## Windows 桌面回环
+
+[桌面示例](../examples/desktop.rs) 在两个本机 WebRTC 端点之间传输 H.264，不写入画面。默认使用 GPU 生成的 2560×1440 动态图案，只有显式传入 `--desktop` 才采集桌面。运行时会显示预览窗口，注意桌面中的敏感内容。
+
+```powershell
+cargo run --locked --release --features streaming,ffmpeg --example desktop
+cargo run --locked --release --features streaming,ffmpeg --example desktop -- --weak
+cargo run --locked --release --features streaming,ffmpeg --example desktop -- --desktop
+cargo run --locked --release --features streaming,ffmpeg --example desktop -- --desktop --weak
+```
+
+- 默认 NVIDIA，`--amd` 选择 AMD。桌面模式按显卡的 DXGI 输出编号选屏，默认第一个，`--second` 选第二个。没有直连显示器的显卡无法复制桌面。仅支持横向无旋转、偶数宽高的 SDR 输出。显示模式变化或桌面切换导致 DXGI 访问丢失时，关闭旧会话并重新打开。
+- `media::windows::Run` 的采集和渲染分别在两个 Tokio 阻塞线程运行。DXGI Desktop Duplication 只提交有桌面更新的帧，忽略纯指针更新。D3D11 视频处理器将 BGRA 转成 NV12。硬编码、WebRTC 收发后，D3D11VA 在接收端解码，视频处理器将纹理转入原始分辨率的交换链，预览窗口按比例缩放。
+- `--weak` 通过应用内 UDP 转发器给双向数据报各增加 10 至 13 ms 延迟，每 200 个丢 1 个，同时启用 NACK。它不限制带宽，也不修改系统网络配置。
+- 每轮 8 秒，稳态帧率取第 1 至 8 秒内不同时间戳的成功呈现提交次数除以 7。延迟从采集调用开始计到 Present 返回。它包含编码、回环、解码和渲染提交，未测量合成器丢帧或屏幕扫描。静止桌面、受刷新率限制的显示器和合成图案分别记录。

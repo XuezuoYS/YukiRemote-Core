@@ -41,20 +41,21 @@ static enum AVPixelFormat chooseSurface(AVCodecContext *ctx, const enum AVPixelF
     return AV_PIX_FMT_NONE;
 }
 
-static int openHardware(AVCodecContext *ctx, int amd) {
+static int openHardware(AVCodecContext *ctx, int amd, int d3d) {
     AVDictionary *options = NULL;
-    if (amd) {
-        int result = av_dict_set(&options,"vendor_id","0x1002",0);
+    if (amd || d3d) {
+        int result = av_dict_set(&options,"vendor_id",amd ? "0x1002" : "0x10de",0);
         if (result < 0) return result;
     }
     int result = av_hwdevice_ctx_create(&ctx->hw_device_ctx,
-        amd ? AV_HWDEVICE_TYPE_D3D11VA : AV_HWDEVICE_TYPE_CUDA, NULL,options,0);
+        (amd || d3d) ? AV_HWDEVICE_TYPE_D3D11VA : AV_HWDEVICE_TYPE_CUDA, NULL,options,0);
     av_dict_free(&options);
     if (result >= 0) ctx->get_format = chooseSurface;
     return result;
 }
 
-int yukiOpen(Codec **out, int format, int amd, int encode, int width, int height, int fps, int bitrate, const AVFrame *source) {
+int yukiOpen(Codec **out, int format, int amd, int mode, int width, int height, int fps, int bitrate, const AVFrame *source) {
+    const int encode = mode == 1;
     static const char *names[][3] = {
         {"h264","h264_nvenc","h264_amf"},
         {"hevc","hevc_nvenc","hevc_amf"},
@@ -96,9 +97,11 @@ int yukiOpen(Codec **out, int format, int amd, int encode, int width, int height
         if (source) {
             result=AVERROR(EINVAL);
             if (!source->hw_frames_ctx || source->width!=width || source->height!=height ||
-                source->format!=(amd ? AV_PIX_FMT_D3D11 : AV_PIX_FMT_CUDA)) goto fail;
+                (source->format!=AV_PIX_FMT_D3D11 && (amd || source->format!=AV_PIX_FMT_CUDA))) goto fail;
             AVHWFramesContext *frames=(AVHWFramesContext *)source->hw_frames_ctx->data;
             if (frames->sw_format!=AV_PIX_FMT_NV12) goto fail;
+            ctx->colorspace=source->colorspace;
+            ctx->color_range=source->color_range;
             ctx->pix_fmt=source->format;
             ctx->hw_frames_ctx=av_buffer_ref(source->hw_frames_ctx);
             result=AVERROR(ENOMEM);
@@ -125,7 +128,7 @@ int yukiOpen(Codec **out, int format, int amd, int encode, int width, int height
     } else {
         ctx->max_pixels=8192LL*8192;
         ctx->flags|=AV_CODEC_FLAG_LOW_DELAY;
-        result=openHardware(ctx,amd);
+        result=openHardware(ctx,amd,mode==2);
         if (result<0) goto fail;
     }
 #undef SET_OPTION
@@ -252,3 +255,5 @@ int yukiRate(Codec *s, int bitrate) {
     s->ctx->rc_buffer_size=bitrate/s->ctx->framerate.num*2;
     return 1;
 }
+
+int64_t yukiPts(const AVFrame *frame) { return frame->pts; }

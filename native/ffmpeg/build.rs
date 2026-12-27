@@ -31,6 +31,18 @@ fn main() {
     } else if windows {
         panic!("Set FFMPEG_DIR to a shared FFmpeg 8 SDK (include/lib/bin)");
     }
+    if windows {
+        println!("cargo:rerun-if-changed=src/desktop.cpp");
+        let mut cpp = build.clone();
+        cpp.cpp(true).file("src/desktop.cpp");
+        if cpp.get_compiler().is_like_msvc() {
+            cpp.flag("/std:c++17").flag("/EHsc");
+        }
+        cpp.compile("yukiDesktop");
+        for lib in ["d3d11", "dxgi", "user32"] {
+            println!("cargo:rustc-link-lib={lib}");
+        }
+    }
     if build.get_compiler().is_like_msvc() {
         build.flag("/std:c11");
     }

@@ -193,6 +193,12 @@ impl Peer {
             incoming: sender,
         };
         let engine = SettingEngineBuilder::new();
+        #[cfg(feature = "streaming")]
+        let engine = if config.tracks.retransmit {
+            engine.with_srtp_replay_protection_window(512)
+        } else {
+            engine
+        };
         #[cfg(feature = "turn-tls")]
         let engine = if config.turnRoots.is_empty() {
             engine
@@ -224,9 +230,22 @@ impl Peer {
                 interceptor::Registry,
                 peer_connection::configuration::interceptor_registry::configure_rtcp_reports,
             };
+            let mut registry = configure_rtcp_reports(Registry::new());
+            if config.tracks.retransmit {
+                use rtc::interceptor::{NackGeneratorBuilder, NackResponderBuilder, Slot};
+                registry = registry
+                    .with(Slot::NackResponder, NackResponderBuilder::new().build())
+                    .with(
+                        Slot::NackGenerator,
+                        NackGeneratorBuilder::new()
+                            .with_interval(Duration::from_millis(6))
+                            .with_max_nacks_per_packet(2)
+                            .build(),
+                    );
+            }
             builder
                 .with_media_engine(config.tracks.engine()?)
-                .with_interceptor_registry(configure_rtcp_reports(Registry::new()))
+                .with_interceptor_registry(registry)
         } else {
             builder
         };

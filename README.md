@@ -45,6 +45,8 @@ cargo clippy --locked --all-features --all-targets -- -D warnings
 cargo fmt --check
 ```
 
+Windows 的[桌面回环示例](examples/desktop.rs) 可验证 D3D11 采集、硬件编解码、WebRTC 传输与窗口呈现。默认使用合成图案。[运行方式和测试口径](docs/media.md#windows-桌面回环)包含真实桌面与弱网参数。
+
 ## 许可
 
 Copyright 2026 xuezuoys

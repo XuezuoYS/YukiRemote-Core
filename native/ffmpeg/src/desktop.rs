@@ -1,0 +1,113 @@
+//! Thread-affine Windows capture and presentation. No desktop is accessed on import.
+use super::{Error, GpuFrame, Hardware};
+use std::{
+    ffi::c_void,
+    ptr::{self, NonNull},
+};
+
+unsafe extern "C" {
+    fn yukiSource(
+        out: *mut *mut c_void,
+        amd: i32,
+        index: i32,
+        width: *mut u32,
+        height: *mut u32,
+    ) -> i32;
+    fn yukiCapture(source: *mut c_void, wait: u32, pts: i64, out: *mut *mut c_void) -> i32;
+    fn yukiEndSource(source: *mut c_void);
+    fn yukiPresent(preview: *mut *mut c_void, frame: *const c_void) -> i32;
+    fn yukiPump(preview: *mut c_void) -> i32;
+    fn yukiEndPreview(preview: *mut c_void);
+}
+fn status(hr: i32) -> Result<bool, Error> {
+    if hr < 0 {
+        Err(Error::Windows(hr))
+    } else {
+        Ok(hr == 0)
+    }
+}
+pub struct Desktop {
+    source: NonNull<c_void>,
+    size: (u16, u16),
+}
+impl Desktop {
+    /// Index is relative to the selected adapter. Reopen after DXGI access loss.
+    pub fn open(hardware: Hardware, index: u16) -> Result<Self, Error> {
+        Self::create(hardware, index.into(), 0, 0)
+    }
+    /// Deterministic GPU test pattern, never reads the desktop.
+    pub fn pattern(hardware: Hardware, width: u16, height: u16) -> Result<Self, Error> {
+        if !(2..=8192).contains(&width) || !(2..=8192).contains(&height) {
+            return Err(Error::InvalidInput);
+        }
+        Self::create(hardware, -1, width.into(), height.into())
+    }
+    fn create(
+        hardware: Hardware,
+        index: i32,
+        mut width: u32,
+        mut height: u32,
+    ) -> Result<Self, Error> {
+        let mut raw = ptr::null_mut();
+        // SAFETY: the three output slots are live, success transfers one unique owner.
+        status(unsafe {
+            yukiSource(
+                &mut raw,
+                (hardware == Hardware::Amd) as i32,
+                index,
+                &mut width,
+                &mut height,
+            )
+        })?;
+        Ok(Self {
+            source: NonNull::new(raw).ok_or(Error::InvalidInput)?,
+            size: (width as u16, height as u16),
+        })
+    }
+    pub fn size(&self) -> (u16, u16) {
+        self.size
+    }
+    /// 90 kHz PTS. A timeout or cursor-only change yields None.
+    pub fn capture(&mut self, waitMs: u16, pts: i64) -> Result<Option<GpuFrame>, Error> {
+        if pts == i64::MIN {
+            return Err(Error::InvalidInput);
+        }
+        let mut raw = ptr::null_mut();
+        // SAFETY: the source stays live and the adapter returns an owned AVFrame on S_OK.
+        if !status(unsafe { yukiCapture(self.source.as_ptr(), waitMs.into(), pts, &mut raw) })? {
+            return Ok(None);
+        }
+        Ok(Some(GpuFrame(
+            NonNull::new(raw).ok_or(Error::InvalidInput)?,
+        )))
+    }
+}
+impl Drop for Desktop {
+    fn drop(&mut self) {
+        // SAFETY: unique source, released once on its creating thread.
+        unsafe { yukiEndSource(self.source.as_ptr()) }
+    }
+}
+#[derive(Default)]
+pub struct Preview {
+    raw: *mut c_void,
+}
+impl Preview {
+    /// Dispatch window messages during static scenes.
+    pub fn pump(&mut self) -> Result<(), Error> {
+        // SAFETY: null means no window yet. The live handle remains on its owning thread.
+        status(unsafe { yukiPump(self.raw) })?;
+        Ok(())
+    }
+    /// Opens a local preview on first use. True means DXGI accepted the present.
+    pub fn present(&mut self, frame: &GpuFrame) -> Result<bool, Error> {
+        // SAFETY: frame remains borrowed through submission. Preview owns the returned pointer.
+        status(unsafe { yukiPresent(&mut self.raw, frame.0.as_ptr()) })
+    }
+}
+impl Drop for Preview {
+    fn drop(&mut self) {
+        // SAFETY: delete accepts null or the unique pointer created by yukiPresent.
+        unsafe { yukiEndPreview(self.raw) }
+    }
+}

@@ -4,6 +4,8 @@ pub use yuki_ffmpeg as ffmpeg;
 
 use std::num::NonZeroU16;
 mod pacing;
+#[cfg(all(windows, feature = "ffmpeg", feature = "streaming"))]
+pub mod windows;
 pub use pacing::*;
 
 /// 各阶段可持续的帧率上限。未知时填 None，不用静止画面的瞬时帧率估算。

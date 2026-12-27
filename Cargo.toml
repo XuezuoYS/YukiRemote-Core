@@ -36,3 +36,7 @@ non_snake_case = "allow"
 [[example]]
 name = "loopback"
 required-features = ["network"]
+
+[[example]]
+name = "desktop"
+required-features = ["streaming","ffmpeg"]

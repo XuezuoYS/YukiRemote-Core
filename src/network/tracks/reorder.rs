@@ -6,13 +6,26 @@ const WINDOW: usize = 64;
 /// Store only packets ahead of the gap. A normal arrival is drained immediately.
 #[derive(Default)]
 pub(super) struct Reorder {
+    repair: bool,
+    starting: bool,
     next: Option<u16>,
     pending: Vec<(Instant, Packet)>,
 }
 impl Reorder {
+    pub fn new(repair: bool) -> Self {
+        Self {
+            repair,
+            starting: repair,
+            ..Default::default()
+        }
+    }
     pub fn insert(&mut self, now: Instant, packet: Packet) {
         let seq = packet.header.sequence_number;
-        let next = *self.next.get_or_insert(seq);
+        let mut next = *self.next.get_or_insert(seq);
+        if self.starting && next.wrapping_sub(seq) < WINDOW as u16 {
+            next = seq;
+            self.next = Some(seq);
+        }
         if seq.wrapping_sub(next) >= 32768
             || self
                 .pending
@@ -24,7 +37,13 @@ impl Reorder {
         self.pending.push((now, packet));
     }
     pub fn deadline(&self) -> Option<Instant> {
-        self.pending.first().map(|(at, _)| *at + WAIT)
+        self.pending.first().map(|(at, _)| {
+            *at + if self.repair && !self.starting {
+                Duration::from_millis(45)
+            } else {
+                WAIT
+            }
+        })
     }
     pub fn pop(&mut self, now: Instant) -> Option<(Packet, bool)> {
         let next = self.next?;
@@ -34,9 +53,16 @@ impl Reorder {
             .enumerate()
             .map(|(i, (_, p))| (i, p.header.sequence_number.wrapping_sub(next)))
             .min_by_key(|x| x.1)?;
+        if self.starting {
+            if self.pending.len() < WINDOW && now < self.deadline()? {
+                return None;
+            }
+            self.starting = false;
+        }
+        let limit = if self.repair { 256 } else { WINDOW };
         if distance != 0
-            && self.pending.len() < WINDOW
-            && distance < WINDOW as u16
+            && self.pending.len() < limit
+            && distance < limit as u16
             && now < self.deadline()?
         {
             return None;
@@ -58,6 +84,23 @@ mod tests {
             },
             ..Default::default()
         }
+    }
+    #[test]
+    fn retransmissionWaitsForHeaderAndRepair() {
+        let mut q = Reorder::new(true);
+        let t = Instant::now();
+        q.insert(t, packet(1));
+        assert!(q.pop(t).is_none());
+        q.insert(t, packet(0));
+        assert_eq!(q.pop(t + WAIT).unwrap().0.header.sequence_number, 0);
+        assert_eq!(q.pop(t + WAIT).unwrap().0.header.sequence_number, 1);
+        q.insert(t + WAIT, packet(3));
+        assert!(q.pop(t + Duration::from_millis(30)).is_none());
+        q.insert(t + Duration::from_millis(31), packet(2));
+        assert!(!q.pop(t + Duration::from_millis(31)).unwrap().1);
+        assert!(!q.pop(t + Duration::from_millis(31)).unwrap().1);
+        q.insert(t + Duration::from_millis(32), packet(5));
+        assert!(q.pop(t + Duration::from_millis(78)).unwrap().1);
     }
     #[test]
     fn wrapDuplicatesAndDeadline() {

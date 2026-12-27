@@ -5,6 +5,8 @@ use std::time::Duration;
 pub struct Feedback {
     pub queue: Duration,
     pub lossPermille: u16,
+    /// 两次反馈之间的关键帧请求数。
+    pub pictureLossRequests: u32,
     pub roundTrip: Option<Duration>,
 }
 
@@ -114,10 +116,18 @@ impl BitrateController {
             *base = (*base).min(r);
             r - *base
         });
-        if f.lossPermille >= 30 || f.queue.as_millis() >= 30 || delay.as_millis() >= 60 {
+        if f.pictureLossRequests >= 2
+            || f.lossPermille >= 30
+            || f.queue.as_millis() >= 30
+            || delay.as_millis() >= 60
+        {
             self.target = (self.target - self.target.div_ceil(4)).max(self.min);
             self.healthy = 0;
-        } else if f.lossPermille <= 5 && f.queue.as_millis() < 10 && delay.as_millis() < 20 {
+        } else if f.pictureLossRequests == 0
+            && f.lossPermille <= 5
+            && f.queue.as_millis() < 10
+            && delay.as_millis() < 20
+        {
             self.healthy += 1;
             if self.healthy == 3 {
                 self.target = self
@@ -267,6 +277,20 @@ mod tests {
         assert_eq!(q.take(ms(50)), None);
         assert_eq!(q.update(Default::default(), ms(1000)).get(), 80);
         assert_eq!(q.update(Default::default(), ms(1001)).get(), 80);
+    }
+    #[test]
+    fn repeatedPictureLossLowersRateEvenAfterRetransmission() {
+        let mut c = BitrateController::new(1, 100, 100).unwrap();
+        assert_eq!(
+            c.observe(
+                D::ZERO,
+                Feedback {
+                    pictureLossRequests: 2,
+                    ..Default::default()
+                }
+            ),
+            75
+        );
     }
     #[test]
     fn congestionAndRecovery() {
