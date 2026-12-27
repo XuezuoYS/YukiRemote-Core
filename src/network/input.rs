@@ -110,7 +110,10 @@ impl InputGuard {
     /// 仅对本轮已验证的可靠输入调用。序号与心跳共用，必须递增。
     /// 闭包应只做快速同步投递，不得重入本对象。返回 false 表示消息已被拒绝。
     pub fn apply(&self, sequence: u64, dispatch: impl FnOnce()) -> bool {
-        self.accept(Some(sequence), dispatch)
+        self.accept(Some(sequence), || {
+            dispatch();
+            true
+        })
     }
 
     /// 无操作但仍持有按键时，控制端应持续发送输入心跳。
@@ -120,10 +123,13 @@ impl InputGuard {
 
     /// 无序移动须由上层先检查触点代次和移动序号。移动不会延长按键有效期。
     pub fn applyMotion(&self, dispatch: impl FnOnce()) -> bool {
-        self.accept(None, dispatch)
+        self.accept(None, || {
+            dispatch();
+            true
+        })
     }
 
-    fn accept(&self, sequence: Option<u64>, dispatch: impl FnOnce()) -> bool {
+    pub(crate) fn accept(&self, sequence: Option<u64>, dispatch: impl FnOnce() -> bool) -> bool {
         // 投递与释放串行，保证超时释放之后不会再投递旧会话事件。
         let mut state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
         if state.release.is_none() {
@@ -135,14 +141,13 @@ impl InputGuard {
             self.shared.release();
             return false;
         }
+        if sequence.is_some_and(|seq| state.last.is_some_and(|last| seq <= last)) || !dispatch() {
+            return false;
+        }
         if let Some(seq) = sequence {
-            if state.last.is_some_and(|last| seq <= last) {
-                return false;
-            }
             state.last = Some(seq);
             state.deadline = now + self.limit;
         }
-        dispatch();
         true
     }
 

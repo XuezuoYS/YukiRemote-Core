@@ -2,6 +2,9 @@
 
 pub mod session;
 
+#[cfg(feature = "input")]
+pub mod input;
+
 #[cfg(feature = "media")]
 pub mod media;
 

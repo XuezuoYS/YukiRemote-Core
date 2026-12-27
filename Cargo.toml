@@ -7,6 +7,7 @@ description = "Modular remote session SDK for YukiRemote"
 
 [features]
 default = []
+input = []
 media = []
 ffmpeg = ["media", "dep:yuki-ffmpeg"]
 streaming = ["media", "network", "dep:rtc", "dep:rand", "dep:bytes"]

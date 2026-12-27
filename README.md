@@ -5,6 +5,7 @@
 - [核心模块与会话约定](docs/architecture.md) 划分模块职责，约定连接、输入和帧率行为。
 - [网络层接入约定](docs/network.md) 包含可运行的建连示例、信令流程、中继配置、输入保护与故障处理。
 - [媒体层接入与分发](docs/media.md) 说明硬件、帧格式、调度、反馈和安装包依赖。
+- [输入控制](docs/input.md) 说明键鼠、相对视角、多点触控、安卓三键和断线释放。
 
 ## 选择功能
 
@@ -12,6 +13,7 @@
 
 | Cargo feature | 提供的能力 |
 | --- | --- |
+| `input` | 输入协议与状态机，搭配 `network` 提供 WebRTC 输入收发和自动释放 |
 | `network` | Tokio 上的 WebRTC 数据通道、完整与增量 ICE、STUN、TURN、路径统计和输入保护 |
 | `turn-tls` | 包含 `network`，增加 TURN/TLS 和仅 TCP 模式 |
 | `media` | 按各阶段上限调度最新帧，按反馈控制码率 |
