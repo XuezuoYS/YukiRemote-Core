@@ -138,3 +138,72 @@ async fn cancellationAndDisconnect() {
     }
     a.close().await.unwrap();
 }
+
+#[tokio::test]
+async fn negotiatedCopiesAndPermissions() {
+    use yuki_remote_core::input::Capabilities;
+    let (a, b) = pair().await;
+    let access = access(Capability::Input);
+    let all = Capabilities::ALL;
+    let limited = Capabilities {
+        keyboard: false,
+        pads: 1,
+        ..all
+    };
+    let (txProfile, rxProfile) =
+        tokio::try_join!(all.exchange(&a, &access), limited.exchange(&b, &access)).unwrap();
+    assert_eq!(txProfile, rxProfile);
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let receiver = Receiver::withProfile(
+        &b,
+        &access,
+        ID,
+        Duration::from_secs(3),
+        rxProfile,
+        move |action| tx.send(action).unwrap(),
+    )
+    .unwrap();
+    let mut rogue = Sender::new(ID);
+    let key = rogue
+        .packet(
+            Lane::Control,
+            Event::Key {
+                usage: 5,
+                down: true,
+            },
+        )
+        .unwrap()
+        .encode();
+    assert!(matches!(
+        receiver.receive(Lane::Control, &key),
+        Err(NetworkError::AccessDenied)
+    ));
+    assert!(matches!(
+        receiver.receive(Lane::Control, &rogue.snapshot().unwrap().encode()),
+        Err(NetworkError::AccessDenied)
+    ));
+    let mut sender = Sender::withProfile(ID, txProfile);
+    let first = sender.packet(Lane::Control, BUTTON).unwrap().encode();
+    let second = sender
+        .packet(Lane::Control, Event::Relative { dx: 1, dy: 2 })
+        .unwrap()
+        .encode();
+    let frame = sender.snapshot().unwrap().encode();
+    let copy = |data: &[u8]| [&b"YF\x03"[..], data].concat();
+    assert!(!receiver.receive(Lane::Motion, &copy(&second)).unwrap());
+    assert!(!receiver.receive(Lane::Motion, &copy(&frame)).unwrap());
+    assert!(receiver.receive(Lane::Motion, &copy(&first)).unwrap());
+    assert!(!receiver.receive(Lane::Control, &first).unwrap());
+    assert!(receiver.receive(Lane::Control, &second).unwrap());
+    assert!(receiver.receive(Lane::Motion, &copy(&frame)).unwrap());
+    assert!(!receiver.receive(Lane::Control, &frame).unwrap());
+    assert_eq!(rx.try_recv().unwrap(), Action::Dispatch(BUTTON));
+    assert_eq!(
+        rx.try_recv().unwrap(),
+        Action::Dispatch(Event::Relative { dx: 1, dy: 2 })
+    );
+    assert!(rx.try_recv().is_err());
+    receiver.stop();
+    assert_eq!(rx.try_recv().unwrap(), Action::Release(vec![BUTTON]));
+    tokio::try_join!(a.close(), b.close()).unwrap();
+}

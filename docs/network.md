@@ -71,6 +71,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ## 数据通道与输入
 
+同时启用 `input` 时，按[输入控制约定](input.md)完成能力协商。输入独占通道时可用 `Receiver::receiveNext` 同时读取两条通道。v3 快速副本借用移动通道传递，收发器负责校验和去重。下文的 `guardInput` 供自定义协议使用，`Receiver` 已内置该保护。
+
 两条通道都接收 1 至 16384 字节的二进制消息。每条通道安排一个接收任务。音视频应使用媒体轨道。
 
 | 通道 | 接口 | 约定 |

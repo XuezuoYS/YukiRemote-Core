@@ -41,13 +41,19 @@ impl Event {
 
 /// 一个代次只创建一个发送器。可靠事件和可丢弃的位置共用发送序号。
 pub struct Sender {
+    pub(super) profile: super::Profile,
     pub(super) sequence: u64,
     pub(super) local: super::State<fn(super::Action)>,
 }
 
 impl Sender {
     pub fn new(generation: NonZeroU64) -> Self {
+        Self::withProfile(generation, super::Profile::LEGACY)
+    }
+
+    pub fn withProfile(generation: NonZeroU64, profile: super::Profile) -> Self {
         Self {
+            profile,
             sequence: 0,
             local: super::State::new(generation, |_| {}),
         }
@@ -55,7 +61,7 @@ impl Sender {
 
     /// 返回 None 表示事件或通道不合法，或当前代次序号已用尽。
     pub fn packet(&mut self, lane: Lane, event: Event) -> Option<Packet> {
-        if !event.valid(lane) {
+        if !self.profile.supports(lane, event) {
             return None;
         }
         self.sequence = self.sequence.checked_add(1)?;

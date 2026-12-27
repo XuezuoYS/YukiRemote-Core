@@ -68,6 +68,35 @@ pub struct InputGuard {
 }
 
 impl Connection {
+    /// 将副本与可靠发送错开，队列满或过期时只保留可靠正本。
+    #[cfg(feature = "input")]
+    pub(crate) fn scheduleCopy(&self, data: Vec<u8>) {
+        let Some(lane) = self.motion.as_ref() else {
+            return;
+        };
+        let queue = self.copies.get_or_init(|| {
+            let (tx, mut rx) = tokio::sync::mpsc::channel::<(Instant, Vec<u8>)>(16);
+            let channel = Arc::downgrade(&lane.channel);
+            let closed = self.peer.closed.clone();
+            tokio::spawn(async move {
+                while let Some((at, data)) = rx.recv().await {
+                    sleep_until(at + Duration::from_millis(4)).await;
+                    if *closed.borrow() {
+                        break;
+                    }
+                    if at.elapsed() > Duration::from_millis(40) {
+                        continue;
+                    }
+                    let Some(channel) = channel.upgrade() else {
+                        break;
+                    };
+                    let _ = channel.try_send(data.as_slice().into()).await;
+                }
+            });
+            tx
+        });
+        let _ = queue.try_send((Instant::now(), data));
+    }
     /// 在 Tokio 运行时内创建。releaseAll 应同步释放本会话的按键、鼠标按钮和触点，
     /// 或将释放操作投递到与输入共用的有序队列。回调需快速返回。
     pub fn guardInput(

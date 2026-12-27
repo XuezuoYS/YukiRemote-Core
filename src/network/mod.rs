@@ -221,6 +221,8 @@ pub enum RelayTransport {
 
 /// 已建立的可靠有序通道。允许同时收发，接收端只有一个消费者。
 pub struct Connection {
+    #[cfg(feature = "input")]
+    copies: std::sync::OnceLock<tokio::sync::mpsc::Sender<(tokio::time::Instant, Vec<u8>)>>,
     peer: Peer,
     control: Lane,
     motion: Option<Lane>,
@@ -243,6 +245,9 @@ pub struct PathStats {
 }
 
 impl Connection {
+    pub fn motionEnabled(&self) -> bool {
+        self.motion.is_some()
+    }
     /// 返回当前选中的候选对。暂时没有可用路径时返回 None。
     pub async fn selectedPath(&self) -> Result<Option<SelectedPath>> {
         self.peer.untilClosed(self.peer.selectedPath()).await

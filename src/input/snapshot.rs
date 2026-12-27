@@ -5,7 +5,7 @@ use super::{Action, Event, Gamepad, Lane, NonZeroU64, Phase, Point, Sender, Stat
 pub struct Snapshot {
     generation: NonZeroU64,
     pub(super) sequence: u64,
-    barrier: u64,
+    pub(super) barrier: u64,
     pointer: Option<Point>,
     contacts: [u64; super::TOUCH_LIMIT],
     held: Vec<Event>,
@@ -13,7 +13,7 @@ pub struct Snapshot {
 
 impl Sender {
     pub fn snapshot(&mut self) -> Option<Snapshot> {
-        if self.local.closed {
+        if self.local.closed || !self.profile.0.snapshots {
             return None;
         }
         self.sequence = self.sequence.checked_add(1)?;
@@ -32,6 +32,15 @@ impl Sender {
 }
 
 impl Snapshot {
+    /// 自定义传输在恢复前检查快照内的所有控件是否都已协商。
+    pub fn allowed(&self, profile: super::Profile) -> bool {
+        profile.0.snapshots
+            && (self.pointer.is_none() || profile.0.mouse)
+            && self
+                .held
+                .iter()
+                .all(|e| profile.supports(Lane::Control, *e))
+    }
     pub fn encode(&self) -> Vec<u8> {
         let mut out = b"YI\x02\x00".to_vec();
         for n in [self.generation.get(), self.sequence, self.barrier] {

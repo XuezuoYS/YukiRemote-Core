@@ -1,3 +1,7 @@
+#[cfg(all(windows, feature = "input"))]
+#[path = "desktop/input.rs"]
+mod inputProbe;
+
 #[cfg(not(windows))]
 fn main() {
     eprintln!("Windows only");
@@ -173,10 +177,18 @@ mod desktop {
                 }
             });
         }
-        let caps = [Video, Audio];
+        let probe = has("--input");
+        if probe && !cfg!(feature = "input") {
+            return Err("enable feature input".into());
+        }
+        let mut caps = vec![Video, Audio];
+        if probe {
+            caps.push(yuki_remote_core::session::Capability::Input);
+        }
         let access = SessionAccess::negotiate(&caps, &caps, &caps).unwrap();
         let tracks = Tracks::new(&access, Some(config.codec.into()), audio)?;
         let cfg = NetworkConfig {
+            motion: probe,
             bind: vec!["127.0.0.1:0".parse()?],
             tracks: if weak {
                 tracks.withRetransmission()
@@ -208,6 +220,16 @@ mod desktop {
         let sendRun = run.clone();
         let tx = Arc::new(sender);
         let rx = Arc::new(receiver);
+        #[cfg(feature = "input")]
+        let inputs = probe.then(|| {
+            tokio::spawn(super::inputProbe::run(
+                rx.clone(),
+                tx.clone(),
+                access,
+                epoch,
+                duration,
+            ))
+        });
         let host = tx.clone();
         let client = rx.clone();
         let clock = Arc::new(AudioClock::default());
@@ -297,8 +319,16 @@ mod desktop {
             Ok::<_, Box<dyn std::error::Error + Send + Sync>>((stats, samples))
         });
         let (sent, received, sound, play) = tokio::join!(send, render, sound, play);
+        #[cfg(feature = "input")]
+        let inputResult = if let Some(inputs) = inputs {
+            inputs.await?
+        } else {
+            Ok(())
+        };
         task.abort();
         tokio::try_join!(tx.close(), rx.close())?;
+        #[cfg(feature = "input")]
+        inputResult?;
         if let (Some(input), Some(output)) = (sound??, play??) {
             println!("capture {input:?} playback {output:?}");
             if input.packets == 0 || output.packets == 0 || output.blocks == 0 {

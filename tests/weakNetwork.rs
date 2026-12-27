@@ -191,11 +191,21 @@ async fn inputHold() {
         let (client, host, mode, losses, task) = link().await;
         let access = SessionAccess::negotiate(&[Input], &[Input], &[Input]).unwrap();
         let id = NonZeroU64::MIN;
-        let mut sender = Sender::new(id);
+        let caps = Capabilities {
+            fastCopy: std::env::var("YUKI_COPY").as_deref() != Ok("0"),
+            ..Capabilities::ALL
+        };
+        let profile = caps.negotiate(caps, &access).unwrap();
+        let mut sender = Sender::withProfile(id, profile);
         let (tx, mut actions) = tokio::sync::mpsc::unbounded_channel();
-        let receiver = Receiver::new(&host, &access, id, Duration::from_secs(2), move |action| {
-            tx.send((Instant::now(), action)).unwrap()
-        })
+        let receiver = Receiver::withProfile(
+            &host,
+            &access,
+            id,
+            Duration::from_secs(2),
+            profile,
+            move |action| tx.send((Instant::now(), action)).unwrap(),
+        )
         .unwrap();
         let key = Event::Key {
             usage: 26,
@@ -229,6 +239,9 @@ async fn inputHold() {
         let mut pending = VecDeque::new();
         let mut sent = Vec::new();
         let mut ctrl = Vec::new();
+        let mut originals = Vec::new();
+        let mut reliable = VecDeque::new();
+        let mut early = 0;
         let mut motion = Vec::new();
         let mut arrived = 0;
         let mut full = 0;
@@ -264,7 +277,9 @@ async fn inputHold() {
                         full += 1;
                     }
                     if n.is_multiple_of(10) {
-                        pending.push_back(Instant::now());
+                        let at = Instant::now();
+                        pending.push_back(at);
+                        reliable.push_back(at);
                         if n.is_multiple_of(100) {
                             sender.sendSnapshot(&client).await.unwrap();
                         } else {
@@ -277,16 +292,27 @@ async fn inputHold() {
                     }
                     if start.elapsed() >= Duration::from_secs(seconds) {
                         let (lane, event) = buffer.finish().unwrap();
-                        pending.push_back(Instant::now());
+                        let at = Instant::now();
+                        pending.push_back(at);
+                        reliable.push_back(at);
                         sender.send(&client, lane, event).await.unwrap();
                         finalPoint = Some(event);
                     }
                 }
                 Step::Control(bytes) => {
-                    assert!(receiver.receive(Lane::Control, &bytes).unwrap());
-                    ctrl.push(pending.pop_front().unwrap().elapsed().as_micros());
+                    if receiver.receive(Lane::Control, &bytes).unwrap() {
+                        ctrl.push(pending.pop_front().unwrap().elapsed().as_micros());
+                    }
+                    originals.push(reliable.pop_front().unwrap().elapsed().as_micros());
                 }
                 Step::Motion(bytes) => {
+                    if bytes.starts_with(b"YF") {
+                        if receiver.receive(Lane::Motion, &bytes).unwrap() {
+                            early += 1;
+                            ctrl.push(pending.pop_front().unwrap().elapsed().as_micros());
+                        }
+                        continue;
+                    }
                     arrived += 1;
                     if receiver.receive(Lane::Motion, &bytes).unwrap() {
                         let Event::Pointer(p) =
@@ -306,7 +332,7 @@ async fn inputHold() {
                     other => panic!("unexpected action during hold: {other:?}"),
                 }
             }
-            if finalPoint.is_some() && pending.is_empty() {
+            if finalPoint.is_some() && pending.is_empty() && reliable.is_empty() {
                 break;
             }
         }
@@ -318,11 +344,7 @@ async fn inputHold() {
         };
         let sentUp = Instant::now();
         sender.send(&client, Lane::Control, up).await.unwrap();
-        assert!(
-            receiver
-                .receive(Lane::Control, &host.receive().await.unwrap())
-                .unwrap()
-        );
+        while !receiver.receiveNext(&host).await.unwrap() {}
         let (released, action) = actions.recv().await.unwrap();
         assert_eq!(action, Action::Dispatch(up));
         println!("key up latency {:?}", released.duration_since(sentUp));
@@ -344,7 +366,12 @@ async fn inputHold() {
             sent.len() * 10,
             sent.len()
         );
-        for (label, values) in [("control", &mut ctrl), ("motion", &mut motion)] {
+        println!("early copies {early}");
+        for (label, values) in [
+            ("original", &mut originals),
+            ("control", &mut ctrl),
+            ("motion", &mut motion),
+        ] {
             values.sort_unstable();
             println!(
                 "{label} accepted {} median {} us p95 {} us max {} us",

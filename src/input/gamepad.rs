@@ -23,7 +23,7 @@ pub enum PadButton {
 /// 双摇杆为 [左 X、左 Y、右 X、右 Y]，向右和向上为正。扳机为 [左、右]。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Gamepad {
-    buttons: u16,
+    pub(super) buttons: u16,
     pub axes: [i16; 4],
     pub triggers: [u8; 2],
 }

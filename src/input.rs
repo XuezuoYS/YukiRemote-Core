@@ -3,19 +3,24 @@ use std::num::NonZeroU64;
 
 mod gamepad;
 pub mod mapping;
-pub use gamepad::{Gamepad, PAD_LIMIT, PadButton};
 mod motion;
+mod profile;
+mod scheduler;
 mod snapshot;
 mod state;
-pub use motion::MouseBuffer;
-pub use snapshot::Snapshot;
-mod wire;
-pub use state::{Action, State};
-pub use wire::{Lane, Packet, Sender};
 #[cfg(feature = "network")]
 mod transport;
+mod wire;
+
+pub use gamepad::{Gamepad, PAD_LIMIT, PadButton};
+pub use motion::MouseBuffer;
+pub use profile::{Capabilities, Profile};
+pub use scheduler::{ScheduleError, ScheduleStats, Scheduler};
+pub use snapshot::Snapshot;
+pub use state::{Action, State};
 #[cfg(feature = "network")]
 pub use transport::Receiver;
+pub use wire::{Lane, Packet, Sender};
 
 /// 相对于有效画面的归一化坐标，两个端点都可到达。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

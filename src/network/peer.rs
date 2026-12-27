@@ -355,6 +355,8 @@ impl Peer {
             error = super::signaling::applyCandidates(pc, remote, headStart) => return Err(error),
         };
         Ok(Connection {
+            #[cfg(feature = "input")]
+            copies: Default::default(),
             peer: self,
             control,
             motion,
