@@ -12,7 +12,8 @@ mod state;
 mod transport;
 mod wire;
 
-pub use gamepad::{Gamepad, PAD_LIMIT, PadButton};
+pub use crate::bindings::{AndroidKey, Button, PAD_LIMIT, PadButton, Point, TOUCH_LIMIT};
+pub use gamepad::Gamepad;
 pub use motion::MouseBuffer;
 pub use profile::{Capabilities, Profile};
 pub use scheduler::{ScheduleError, ScheduleStats, Scheduler};
@@ -21,13 +22,6 @@ pub use state::{Action, State};
 #[cfg(feature = "network")]
 pub use transport::Receiver;
 pub use wire::{Lane, Packet, Sender};
-
-/// 相对于有效画面的归一化坐标，两个端点都可到达。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Point {
-    pub x: u16,
-    pub y: u16,
-}
 
 impl Point {
     pub fn pixels(self, width: u32, height: u32) -> Option<(u32, u32)> {
@@ -38,31 +32,11 @@ impl Point {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
-pub enum Button {
-    Left,
-    Right,
-    Middle,
-    Back,
-    Forward,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u8)]
-pub enum AndroidKey {
-    Back,
-    Home,
-    Recents,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u8)]
 pub enum Phase {
     Down,
     Move,
     Up,
 }
-
-pub const TOUCH_LIMIT: usize = 10;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Event {

@@ -32,7 +32,7 @@ impl Event {
         }
         match self {
             Self::Gamepad { slot, .. } => (slot as usize) < super::PAD_LIMIT,
-            Self::Key { usage, .. } => matches!(usage, 4..=0xa4 | 0xb0..=0xdd | 0xe0..=0xe7),
+            Self::Key { usage, .. } => crate::bindings::validKey(usage),
             Self::Touch { slot, .. } => (slot as usize) < TOUCH_LIMIT,
             _ => true,
         }

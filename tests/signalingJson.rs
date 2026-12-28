@@ -297,3 +297,83 @@ fn deviceMessages() {
         .valid()
     );
 }
+
+#[test]
+fn settingsRejectAuthorityAndInvalidMaps() {
+    use yuki_remote_core::{
+        bindings::{Point, Source, Target},
+        session::RequestId,
+        signaling::{
+            identity::{Identity, Request},
+            settings::*,
+        },
+    };
+    let encode = |contents| {
+        Message::Identity(Identity::Request {
+            id: RequestId(NonZeroU128::MIN),
+            action: Request::Settings(Operation::Save {
+                scope: Scope::Account,
+                base: 0,
+                contents,
+            }),
+        })
+        .encode()
+    };
+    let prefs = |volume| Contents::Preferences {
+        theme: Theme::Dark,
+        fullscreen: true,
+        volume,
+        showStats: false,
+    };
+    let json = String::from_utf8(encode(prefs(50)).unwrap()).unwrap();
+    assert_eq!(
+        Message::decode(json.as_bytes()).unwrap().encode().unwrap(),
+        json.as_bytes()
+    );
+    for field in [
+        "device",
+        "account",
+        "revokedAt",
+        "permissions",
+        "password",
+        "privateKey",
+        "unattended",
+        "credential",
+    ] {
+        let payload = json.replace("\"volume\":50", &format!("\"volume\":50,\"{field}\":true"));
+        assert!(Message::decode(payload.as_bytes()).is_err());
+    }
+    assert!(encode(prefs(101)).is_err());
+    let bind = |n, x| Binding {
+        source: Source::Key(n),
+        targets: vec![Target::Touch {
+            slot: 0,
+            point: Point { x, y: 1 },
+        }],
+    };
+    assert!(encode(Contents::KeyMap(vec![bind(4, 1)])).is_ok());
+    for map in [
+        vec![bind(0, 1)],
+        vec![bind(4, 1), bind(4, 1)],
+        vec![bind(4, 1), bind(5, 2)],
+        vec![bind(4, 1); 129],
+        vec![Binding {
+            source: Source::Key(4),
+            targets: (4..13).map(Target::Key).collect(),
+        }],
+    ] {
+        assert!(encode(Contents::KeyMap(map)).is_err());
+    }
+    let large = (4..132)
+        .map(|n| Binding {
+            source: Source::Key(n),
+            targets: (0..8)
+                .map(|slot| Target::Touch {
+                    slot,
+                    point: Point { x: 1, y: 2 },
+                })
+                .collect(),
+        })
+        .collect();
+    assert!(encode(Contents::KeyMap(large)).is_err());
+}

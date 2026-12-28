@@ -73,6 +73,8 @@ impl Grant {
     )
 )]
 pub enum Request {
+    #[cfg(feature = "json")]
+    Settings(super::settings::Operation),
     Login {
         account: String,
         device: DeviceId,
@@ -141,6 +143,8 @@ pub enum Request {
     )
 )]
 pub enum Response {
+    #[cfg(feature = "json")]
+    Settings(super::settings::Reply),
     Challenge {
         method: String,
         challenge: String,
@@ -241,6 +245,8 @@ fn validCode(code: &str) -> bool {
 impl Request {
     pub fn valid(&self) -> bool {
         match self {
+            #[cfg(feature = "json")]
+            Self::Settings(op) => op.valid(),
             Self::OpenTemporary { approved, verifier } => {
                 verifier.as_ref().is_none_or(|v| text(v, 256))
                     && approved.valid()
@@ -280,6 +286,8 @@ impl Request {
 impl Response {
     pub fn valid(&self) -> bool {
         match self {
+            #[cfg(feature = "json")]
+            Self::Settings(reply) => reply.valid(),
             Self::TemporaryOpened {
                 code,
                 expiresInSeconds,

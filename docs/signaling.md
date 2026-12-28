@@ -58,6 +58,7 @@ yuki-remote-core = { path = "../YukiRemote-Core", default-features = false, feat
 | 配对 | `pair`、`approvePair`、`rejectPair` | `pairPrompt`、`paired`、`pairRejected`、`temporaryPaired` |
 | 访客与临时入口 | `guest`、`openTemporary`、`closeTemporary` | `guestReady`、`temporaryOpened`、`temporaryClosed` |
 | 临时申请 | `accessTemporary` | `temporaryPrompt`、`temporaryPaired`、`pairRejected` |
+| 用户配置 | `settings` | `settings` |
 | 会话 ICE 配置 | `iceConfig` | `iceConfig` |
 | 会话预留与结束通知 | `prepareSession` | `sessionReady`、`sessionEnded` |
 | 撤销设备、退出 | `revokeDevice`、`logout` | `deviceRevoked`、`loggedOut` |
@@ -90,6 +91,30 @@ yuki-remote-core = { path = "../YukiRemote-Core", default-features = false, feat
 3. Login 的 proof 是 LoginProof 序列化出的 JSON 字符串，包含 password、publicKey 和 signature。Authenticate 的 proof 直接使用签名字符串。32 字节公钥和 64 字节签名均采用无填充 Base64URL。密码不超过 512 字节。
 4. 服务端只在发起连接上接受相同请求号的证明。挑战 30 秒有效，一次验证即消耗。设备编号与公钥各自唯一。登录不允许替换已有密钥、跨账号绑定或恢复被撤销的设备。
 5. 登录态绑定当前连接。Logout 结束登录，重连重新验证。不要将设备私钥放入偏好同步或日志。
+
+## 用户配置
+
+启用 json 后使用 [settings](../src/signaling/settings.rs) 的 Operation 和 Reply。外层沿用身份请求号。以下为 action 部分的保存示例。
+
+```json
+{"settings":{"save":{"scope":"account","base":0,"contents":{"preferences":{"theme":"system","fullscreen":false,"volume":70,"showStats":false}}}}}
+```
+
+| 操作 | 参数 | 正常结果 |
+| --- | --- | --- |
+| history | scope、kind | history 按版本倒序返回 version、savedAt 和可选 restoredFrom |
+| read | scope、kind、可选 version | snapshot 含版本和完整正文，省略版本读取最新值 |
+| save | scope、base、contents | changed 含范围、类别和新版本号 |
+| restore | scope、kind、base、version | changed，旧快照复制为新版本 |
+
+范围为 account 或 device，分别表示账号共享和当前设备专属。各类别独立计数。无快照时 base 为 0，之后使用最新版本号。版本不匹配返回 conflict 和 current，查不到目标版本返回 missing。共享变更还会通过登录请求号通知其他在线设备。通知只用来提示重新读取，不能替代重连后的主动同步。
+
+- preferences 保存主题、全屏、音量和状态显示。音量范围 0 至 100。
+- quality 保存宽高、帧率、码率、编码偏好和低延迟选项。宽高各 1 至 8192，帧率 1 至 480，码率 1 至 1000000 Kbps。实际参数仍需协商。
+- keyMap 最多 128 条，每个来源对应 1 至 8 个有序目标。空列表清空全部映射。使用 bindings 的 Source 和 Target，与 input::mapping 共用校验。应用新映射前释放旧按键状态。
+- emulator 保存原生画面与输入偏好、导航栏、旋转角度和是否记住实例。旋转允许 0、90、180、270 度。实例地址、命令和凭据不参与同步。
+
+每版正文按紧凑 JSON 计最多 24 KiB，保留最近 20 版。仅使用明确声明的字段，不接受任意 JSON 补丁。配置不改变身份和权限，禁止记录配置正文。
 
 ## 单轮会话
 

@@ -1,5 +1,7 @@
 //! YukiRemote 的可裁剪远控 SDK。
 
+#[cfg(any(feature = "input", feature = "json"))]
+pub mod bindings;
 pub mod session;
 pub mod signaling;
 

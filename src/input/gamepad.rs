@@ -1,25 +1,4 @@
-pub const PAD_LIMIT: usize = 4;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u8)]
-pub enum PadButton {
-    South,
-    East,
-    West,
-    North,
-    LeftShoulder,
-    RightShoulder,
-    Back,
-    Start,
-    LeftStick,
-    RightStick,
-    Up,
-    Down,
-    Left,
-    Right,
-    Guide,
-}
-
+use super::PadButton;
 /// 双摇杆为 [左 X、左 Y、右 X、右 Y]，向右和向上为正。扳机为 [左、右]。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Gamepad {

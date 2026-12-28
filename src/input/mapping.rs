@@ -1,31 +1,6 @@
-use super::{
-    AndroidKey, Button, Event, Gamepad, Lane, PAD_LIMIT, PadButton, Phase, Point, TOUCH_LIMIT,
-};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Source {
-    Key(u8),
-    Button(Button),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Target {
-    Key(u8),
-    Button(Button),
-    Android(AndroidKey),
-    Touch { slot: u8, point: Point },
-    Pad { slot: u8, button: PadButton },
-}
-
+use super::{Event, Gamepad, PAD_LIMIT, Phase};
+pub use crate::bindings::{MappingError, Source, Target};
 impl Target {
-    fn valid(self) -> bool {
-        match self {
-            Self::Key(usage) => Event::Key { usage, down: true }.valid(Lane::Control),
-            Self::Touch { slot, .. } => (slot as usize) < TOUCH_LIMIT,
-            Self::Pad { slot, .. } => (slot as usize) < PAD_LIMIT,
-            _ => true,
-        }
-    }
     fn event(self, down: bool, pads: &mut [Gamepad; PAD_LIMIT]) -> Event {
         match self {
             Self::Key(usage) => Event::Key { usage, down },
@@ -45,13 +20,6 @@ impl Target {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MappingError {
-    Busy,
-    Invalid,
-    TouchConflict,
-}
-
 #[derive(Default)]
 pub struct KeyMap {
     bindings: Vec<(Source, Vec<Target>)>,
@@ -65,29 +33,7 @@ impl KeyMap {
         if !self.active.is_empty() {
             return Err(MappingError::Busy);
         }
-        if let Source::Key(usage) = source
-            && !Target::Key(usage).valid()
-        {
-            return Err(MappingError::Invalid);
-        }
-        for (i, target) in targets.iter().enumerate() {
-            if !target.valid() || targets[..i].contains(target) {
-                return Err(MappingError::Invalid);
-            }
-            if let Target::Touch { slot, .. } = target {
-                let existing = self
-                    .bindings
-                    .iter()
-                    .filter(|(s, _)| *s != source)
-                    .flat_map(|(_, v)| v);
-                if existing
-                    .chain(&targets[..i])
-                    .any(|t| matches!(t,Target::Touch{slot:s,..} if s==slot) && t != target)
-                {
-                    return Err(MappingError::TouchConflict);
-                }
-            }
-        }
+        crate::bindings::validate(&self.bindings, source, targets)?;
         self.bindings.retain(|(s, _)| *s != source);
         if !targets.is_empty() {
             self.bindings.push((source, targets.to_vec()));
