@@ -21,6 +21,45 @@ use webrtc::{
     peer_connection::RTCSessionDescription,
 };
 
+use crate::session::{Capability, SessionAccess};
+
+/// 每轮从已授权的能力中选择运维通道。旧端省略 SDP 扩展。
+#[derive(Clone, Copy, Default)]
+pub struct Services(u8);
+const SERVICE_LABELS: [&str; 2] = ["yuki.files.v1", "yuki.terminal.v1"];
+impl Services {
+    pub fn authorized(rights: &SessionAccess) -> Self {
+        Self(
+            u8::from(rights.allows(Capability::Files))
+                | (u8::from(rights.allows(Capability::Terminal)) << 1),
+        )
+    }
+    fn advertise(self, mut s: String) -> Result<String> {
+        if self.0 != 0 {
+            s.push_str(&format!("a=x-yuki-services:1 {}\r\n", self.0));
+        }
+        checkSdp(&s)?;
+        Ok(s)
+    }
+    fn intersect(&mut self, s: &str) {
+        let mut flags = s
+            .lines()
+            .filter_map(|l| l.strip_prefix("a=x-yuki-services:1 "));
+        self.0 &= match (flags.next(), flags.next()) {
+            (Some("1"), None) => 1,
+            (Some("2"), None) => 2,
+            (Some("3"), None) => 3,
+            _ => 0,
+        };
+    }
+}
+fn serviceIndex(cap: Capability) -> Result<usize> {
+    match cap {
+        Capability::Files => Ok(0),
+        Capability::Terminal => Ok(1),
+        _ => Err(NetworkError::AccessDenied),
+    }
+}
 const LABEL: &str = "yuki.control.v1";
 const MOTION: &str = "yuki.motion.v1";
 /// 每条控制消息的最大字节数。视频帧应走媒体轨道。
@@ -74,6 +113,7 @@ pub struct IceServer {
 /// 默认从双栈网卡收集 UDP 候选，不访问外部 STUN/TURN。
 #[derive(Clone)]
 pub struct NetworkConfig {
+    pub services: Services,
     #[cfg(feature = "streaming")]
     pub tracks: tracks::Tracks,
     /// 本地 UDP 绑定地址。默认枚举双栈网卡，端口 0 表示由系统分配。
@@ -101,6 +141,7 @@ impl Default for NetworkConfig {
             servers: vec![],
             turnRoots: vec![],
             motion: false,
+            services: Default::default(),
             #[cfg(feature = "streaming")]
             tracks: Default::default(),
             ipv6HeadStart: Duration::from_millis(50),
@@ -124,7 +165,8 @@ impl NetworkConfig {
             let channels = peer.createChannels().await?;
             let offer = peer.pc.create_offer(None).await?;
             let sdp = peer.localSdp(offer).await?;
-            Ok((PendingOffer { peer, channels }, Offer(sdp)))
+            let offer = Offer(peer.services.advertise(sdp)?);
+            Ok((PendingOffer { peer, channels }, offer))
         })
         .await
         .map_err(|_| NetworkError::Timeout("offer"))?
@@ -141,15 +183,18 @@ impl NetworkConfig {
         events: Option<signaling::IceFeed>,
     ) -> Result<(PendingAnswer, Answer)> {
         checkSdp(&offer.0)?;
-        let limit = self.timeout;
+        let mut config = self;
+        config.services.intersect(&offer.0);
+        let limit = config.timeout;
         timeout(limit, async {
-            let mut peer = Peer::new(self, events).await?;
+            let mut peer = Peer::new(config, events).await?;
             let remote = RTCSessionDescription::offer(offer.0)
                 .map_err(|_| NetworkError::InvalidDescription)?;
             peer.pc.set_remote_description(remote).await?;
             let answer = peer.pc.create_answer(None).await?;
             let sdp = peer.localSdp(answer).await?;
-            Ok((PendingAnswer(peer), Answer(sdp)))
+            let answer = Answer(peer.services.advertise(sdp)?);
+            Ok((PendingAnswer(peer), answer))
         })
         .await
         .map_err(|_| NetworkError::Timeout("answer"))?
@@ -170,9 +215,16 @@ pub struct PendingOffer {
 }
 
 impl PendingOffer {
-    pub async fn connect(self, answer: Answer) -> Result<Connection> {
+    pub async fn connect(mut self, answer: Answer) -> Result<Connection> {
         checkSdp(&answer.0)?;
         timeout(self.peer.limit, async move {
+            self.peer.services.intersect(&answer.0);
+            for (i, label) in SERVICE_LABELS.iter().enumerate() {
+                if self.peer.services.0 & (1 << i) != 0 {
+                    self.channels
+                        .push(self.peer.pc.create_data_channel(label, None).await?);
+                }
+            }
             let remote = RTCSessionDescription::answer(answer.0)
                 .map_err(|_| NetworkError::InvalidDescription)?;
             self.peer.pc.set_remote_description(remote).await?;
@@ -221,6 +273,7 @@ pub struct Connection {
     peer: Peer,
     control: Lane,
     motion: Option<Lane>,
+    services: [Option<Lane>; 2],
 }
 
 struct Lane {
@@ -240,6 +293,27 @@ pub struct PathStats {
 }
 
 impl Connection {
+    fn service(&self, cap: Capability) -> Result<&Lane> {
+        self.services[serviceIndex(cap)?]
+            .as_ref()
+            .ok_or(NetworkError::AccessDenied)
+    }
+    pub fn supports(&self, cap: Capability) -> bool {
+        self.service(cap).is_ok()
+    }
+    pub async fn sendService(&self, cap: Capability, data: &[u8]) -> Result<()> {
+        let lane = self.service(cap)?;
+        checkSize(data)?;
+        self.peer
+            .untilClosed(async {
+                lane.channel.send(data.into()).await?;
+                Ok(())
+            })
+            .await
+    }
+    pub async fn receiveService(&self, cap: Capability) -> Result<Vec<u8>> {
+        self.read(self.service(cap)?).await
+    }
     pub fn motionEnabled(&self) -> bool {
         self.motion.is_some()
     }

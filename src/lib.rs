@@ -16,3 +16,6 @@ pub mod network;
 
 #[cfg(feature = "json")]
 pub mod desktop;
+
+#[cfg(feature = "json")]
+pub mod operations;

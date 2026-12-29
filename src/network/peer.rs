@@ -89,6 +89,7 @@ impl PeerConnectionEventHandler for Events {
 pub(super) struct Peer {
     #[cfg(feature = "streaming")]
     pub tracks: super::tracks::Streams,
+    pub(super) services: super::Services,
     motion: bool,
     headStart: Duration,
     remote: Option<mpsc::Receiver<String>>,
@@ -181,7 +182,7 @@ impl Peer {
 
         let (ready, gathered) = watch::channel(false);
         let (shutdown, closed) = watch::channel(false);
-        let (sender, incoming) = mpsc::channel(if config.motion { 2 } else { 1 });
+        let (sender, incoming) = mpsc::channel(4);
         #[cfg(feature = "streaming")]
         let (media, mut tracks) = config.tracks.prepare();
         let events = Events {
@@ -255,6 +256,7 @@ impl Peer {
         Ok(Self {
             #[cfg(feature = "streaming")]
             tracks,
+            services: config.services,
             motion: config.motion,
             headStart,
             remote: None,
@@ -306,11 +308,15 @@ impl Peer {
         Ok(channels)
     }
 
-    async fn lanes(&mut self, local: Option<Vec<Channel>>) -> Result<(Lane, Option<Lane>)> {
+    async fn lanes(
+        &mut self,
+        local: Option<Vec<Channel>>,
+    ) -> Result<(Lane, Option<Lane>, [Option<Lane>; 2])> {
         let mut control = None;
         let mut motion = None;
+        let mut services = [None, None];
         let mut local = local.map(Vec::into_iter);
-        for _ in 0..if self.motion { 2 } else { 1 } {
+        for _ in 0..1 + usize::from(self.motion) + self.services.0.count_ones() as usize {
             let channel = match &mut local {
                 Some(channels) => channels.next(),
                 None => self.incoming.recv().await,
@@ -322,7 +328,16 @@ impl Peer {
             let (slot, ordered, retries) = match channel.label().await?.as_str() {
                 LABEL => (&mut control, true, None),
                 MOTION if self.motion => (&mut motion, false, Some(0)),
-                _ => return Err(NetworkError::Protocol),
+                name => {
+                    let index = super::SERVICE_LABELS
+                        .iter()
+                        .position(|l| *l == name)
+                        .ok_or(NetworkError::Protocol)?;
+                    if self.services.0 & (1 << index) == 0 {
+                        return Err(NetworkError::AccessDenied);
+                    }
+                    (&mut services[index], true, None)
+                }
             };
             if slot.is_some()
                 || channel.ordered().await? != ordered
@@ -340,7 +355,7 @@ impl Peer {
         if !self.incoming.is_empty() {
             return Err(NetworkError::Protocol);
         }
-        Ok((control.ok_or(NetworkError::Protocol)?, motion))
+        Ok((control.ok_or(NetworkError::Protocol)?, motion, services))
     }
 
     pub async fn open(mut self, local: Option<Vec<Channel>>) -> Result<Connection> {
@@ -348,7 +363,7 @@ impl Peer {
         let pc = self.pc.clone();
         let remote = self.remote.take();
         let headStart = self.headStart;
-        let (control, motion) = tokio::select! {
+        let (control, motion, services) = tokio::select! {
             biased;
             _ = closed.wait_for(|value| *value) => return Err(NetworkError::Disconnected),
             result = self.lanes(local) => result?,
@@ -359,6 +374,7 @@ impl Peer {
             copies: Default::default(),
             peer: self,
             control,
+            services,
             motion,
         })
     }

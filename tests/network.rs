@@ -419,3 +419,41 @@ async fn tcpOnlyNeverDowngradesToPlainTurn() {
         Err(NetworkError::InvalidConfig)
     ));
 }
+#[tokio::test]
+async fn servicesIntersectAndIsolate() {
+    use yuki_remote_core::session::{Capability::*, SessionAccess};
+    let config = |caps: &[_]| {
+        let mut c = loopback([127, 0, 0, 1].into());
+        if let Some(a) = SessionAccess::negotiate(caps, caps, caps) {
+            c.services = Services::authorized(&a)
+        }
+        c
+    };
+    for grant in [vec![], vec![Files], vec![Terminal], vec![Files, Terminal]] {
+        let (caller, offer) = config(&[Files, Terminal]).offer().await.unwrap();
+        let (host, answer) = config(&grant).answer(offer).await.unwrap();
+        let (a, b) = tokio::try_join!(caller.connect(answer), host.connect()).unwrap();
+        a.send(b"probe").await.unwrap();
+        for cap in [Files, Terminal, Video] {
+            assert_eq!(a.supports(cap), grant.contains(&cap));
+            if grant.contains(&cap) {
+                let data = vec![9; MAX_MESSAGE];
+                a.sendService(cap, &data).await.unwrap();
+                assert_eq!(
+                    timeout(Duration::from_secs(5), b.receiveService(cap))
+                        .await
+                        .unwrap()
+                        .unwrap(),
+                    data
+                );
+            } else {
+                assert!(matches!(
+                    a.sendService(cap, b"x").await,
+                    Err(NetworkError::AccessDenied)
+                ))
+            }
+        }
+        assert_eq!(b.receive().await.unwrap(), b"probe");
+        a.close().await.unwrap();
+    }
+}
