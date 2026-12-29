@@ -227,7 +227,14 @@ impl Event {
                 y: i16::from_be_bytes([c, d]),
             },
             [7, id, d] => Event::Android {
-                key: *[AndroidKey::Back, AndroidKey::Home, AndroidKey::Recents].get(id as usize)?,
+                key: *[
+                    AndroidKey::Back,
+                    AndroidKey::Home,
+                    AndroidKey::Recents,
+                    AndroidKey::VolumeUp,
+                    AndroidKey::VolumeDown,
+                ]
+                .get(id as usize)?,
                 down: flag(d)?,
             },
             [8, slot, id, a, b, c, d] => Event::Touch {

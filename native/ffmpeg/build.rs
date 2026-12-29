@@ -47,7 +47,7 @@ fn main() {
             cpp.flag("/std:c++17").flag("/EHsc");
         }
         cpp.compile("yukiDesktop");
-        for lib in ["d3d11", "dxgi", "user32", "ole32"] {
+        for lib in ["d3d11", "dxgi", "user32", "ole32", "mmdevapi"] {
             println!("cargo:rustc-link-lib={lib}");
         }
     }

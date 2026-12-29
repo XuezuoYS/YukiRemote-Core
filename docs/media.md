@@ -96,7 +96,7 @@ cargo run --locked --release --features streaming,ffmpeg --example desktop -- --
 ## Windows 声音和同步
 
 1. 双方协商 Audio 能力并开启 Opus 轨道。使用同一发送会话的起点生成音视频时间戳。音频和视频分别运行在独立阻塞线程上。
-2. `Run::sendAudio` 使用 `AudioSource::System` 从默认播放端点采集系统混音。WASAPI 共享模式转换为 48 kHz 双声道 S16，每 20 ms 编码一次。无数据时补静音，不访问麦克风。
+2. `Run::sendAudio` 使用 `AudioSource::System` 从默认播放端点采集系统混音。WASAPI 共享模式转换为 48 kHz 双声道 S16，每 20 ms 编码一次。无数据时补静音，不访问麦克风。`AudioSource::Process` 通过 Windows 进程回环只包含指定非零 PID 及其子进程。调用方负责验证实例和进程的对应关系。系统不支持或激活失败时返回错误，不改用默认播放端点。
 3. 异机播放用 `Run::playAudio` 和 `AudioSink::Speakers`。同机回环用 `SilentProbe`，先解码再将输出清零，防止回授。两种模式都会向设备提交采样。不要在同一播放设备上同时采集并回放系统音。
 4. 收到首包后按播放模式短暂缓冲。按时间戳放回乱序包，丢弃迟到包。缺包时衰减上一块，连续三块缺失且队列为空时重新定位播放时间。设备失效或切换后需在新端点重新打开。
 5. 接收端给 `Run::playAudioWithMode` 和 `Run::renderWithMode` 传入相同的 `PlaybackMode`，共用一个 `AudioClock`。原有 `playAudio` 和 `renderSynced` 默认采用影音模式。

@@ -50,6 +50,22 @@ fn roundTripAndStrictFraming() {
             key: AndroidKey::Recents,
             down: true,
         },
+        Event::Android {
+            key: AndroidKey::VolumeUp,
+            down: true,
+        },
+        Event::Android {
+            key: AndroidKey::VolumeUp,
+            down: false,
+        },
+        Event::Android {
+            key: AndroidKey::VolumeDown,
+            down: true,
+        },
+        Event::Android {
+            key: AndroidKey::VolumeDown,
+            down: false,
+        },
         touch(9, Phase::Down, 12),
         touch(9, Phase::Move, 13),
         touch(9, Phase::Up, 16),

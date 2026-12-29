@@ -37,6 +37,8 @@ pub enum AndroidKey {
     Back,
     Home,
     Recents,
+    VolumeUp,
+    VolumeDown,
 }
 
 pub const PAD_LIMIT: usize = 4;

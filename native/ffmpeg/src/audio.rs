@@ -1,7 +1,7 @@
-//! Default render endpoint only. A frame is two interleaved 48 kHz S16 samples.
+//! Default render endpoint or isolated process capture. A frame is two interleaved 48 kHz S16 samples.
 use super::{Error, NonNull, c_void};
 unsafe extern "C" {
-    fn yukiAudioOpen(out: *mut *mut c_void, capture: i32) -> i32;
+    fn yukiAudioOpen(out: *mut *mut c_void, capture: i32, pid: u32) -> i32;
     fn yukiAudioClose(ctx: *mut c_void);
     fn yukiAudioRead(
         ctx: *mut c_void,
@@ -21,10 +21,10 @@ fn check(hr: i32) -> Result<bool, Error> {
 }
 struct Device(NonNull<c_void>);
 impl Device {
-    fn open(capture: bool) -> Result<Self, Error> {
+    fn open(capture: bool, pid: u32) -> Result<Self, Error> {
         let mut p = std::ptr::null_mut();
         // SAFETY: the output slot is live. Success transfers ownership to this thread.
-        check(unsafe { yukiAudioOpen(&mut p, capture as i32) })?;
+        check(unsafe { yukiAudioOpen(&mut p, capture as i32, pid) })?;
         Ok(Self(NonNull::new(p).ok_or(Error::InvalidInput)?))
     }
 }
@@ -37,7 +37,10 @@ impl Drop for Device {
 pub struct Loopback(Device);
 impl Loopback {
     pub fn open() -> Result<Self, Error> {
-        Device::open(true).map(Self)
+        Device::open(true, 0).map(Self)
+    }
+    pub fn process(pid: std::num::NonZeroU32) -> Result<Self, Error> {
+        Device::open(true, pid.get()).map(Self)
     }
     /// Returns bytes written and the driver discontinuity flag.
     pub fn read(&mut self, buffer: &mut [u8]) -> Result<(usize, bool), Error> {
@@ -59,7 +62,7 @@ impl Loopback {
 pub struct Playback(Device);
 impl Playback {
     pub fn open() -> Result<Self, Error> {
-        Device::open(false).map(Self)
+        Device::open(false, 0).map(Self)
     }
     /// None means retry. Otherwise returns frames queued ahead of this block.
     pub fn write(&mut self, pcm: &[u8]) -> Result<Option<u32>, Error> {

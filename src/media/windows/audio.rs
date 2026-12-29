@@ -21,6 +21,7 @@ const BYTES: usize = 3840;
 #[derive(Clone, Copy)]
 pub enum AudioSource {
     System,
+    Process(std::num::NonZeroU32),
     Pattern,
 }
 #[derive(Clone, Copy)]
@@ -90,6 +91,7 @@ impl Run {
         }
         let mut capture = match source {
             AudioSource::System => Some(Loopback::open()?),
+            AudioSource::Process(pid) => Some(Loopback::process(pid)?),
             AudioSource::Pattern => None,
         };
         let mut bytes = VecDeque::with_capacity(BYTES * 3);
