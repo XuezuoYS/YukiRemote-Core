@@ -49,6 +49,17 @@ pub struct Screen {
 #[serde(deny_unknown_fields)]
 pub enum Control {
     Inspect,
+    ListEmulators,
+    Emulators(Vec<u32>),
+    StartEmulator {
+        index: u32,
+        quality: Quality,
+    },
+    EmulatorReady {
+        size: (u16, u16),
+        keys: bool,
+        touches: u8,
+    },
     Screens(Vec<Screen>),
     Start {
         screen: u16,
@@ -116,5 +127,35 @@ mod tests {
         wire[2] = 2;
         assert_eq!(Control::decode(&wire), None);
         assert_eq!(Control::decode(b"YI\x01"), None);
+    }
+}
+
+#[cfg(test)]
+mod emulatorTests {
+    use super::*;
+    #[test]
+    fn distinctFromProbeAndDesktop() {
+        for value in [
+            Control::ListEmulators,
+            Control::Emulators(vec![0, 2]),
+            Control::StartEmulator {
+                index: 2,
+                quality: Quality {
+                    fps: 90,
+                    budget: Budget::Bitrate(35),
+                },
+            },
+            Control::EmulatorReady {
+                size: (2340, 1080),
+                keys: true,
+                touches: 10,
+            },
+        ] {
+            let bytes = value.encode().unwrap();
+            assert_ne!(bytes.len(), 16);
+            assert_eq!(Control::decode(&bytes), Some(value));
+        }
+        assert!(Control::Emulators(vec![u32::MAX; 500]).encode().is_none());
+        assert_eq!(Control::decode(b"YD\x01{\"StartEmulator\":{\"index\":0,\"quality\":{\"fps\":90,\"budget\":{\"bitrate\":20}},\"path\":\"other\"}}"),None);
     }
 }

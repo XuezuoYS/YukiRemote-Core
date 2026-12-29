@@ -52,6 +52,7 @@ unsafe extern "C" {
         height: *mut u32,
         monitor: *const Monitor,
     ) -> i32;
+    fn yukiUploadBottomUp(source: *mut c_void, bytes: *const u8, len: usize) -> i32;
     fn yukiCapture(source: *mut c_void, wait: u32, pts: i64, out: *mut *mut c_void) -> i32;
     fn yukiResize(source: *mut c_void, w: u32, h: u32) -> i32;
     fn yukiPoolFrame(source: *mut c_void, out: *mut *mut c_void) -> i32;
@@ -84,6 +85,20 @@ impl Desktop {
             return Err(Error::InvalidInput);
         }
         Self::create(hardware, -1, width.into(), height.into(), None)
+    }
+    pub fn rgba(hardware: Hardware, width: u16, height: u16) -> Result<Self, Error> {
+        if !(2..=8192).contains(&width)
+            || !(2..=8192).contains(&height)
+            || (width | height) & 1 != 0
+        {
+            return Err(Error::InvalidInput);
+        }
+        Self::create(hardware, -2, width.into(), height.into(), None)
+    }
+    pub fn uploadBottomUp(&mut self, rgba: &[u8]) -> Result<(), Error> {
+        // SAFETY: native side checks the length and copies synchronously into the mapped texture.
+        status(unsafe { yukiUploadBottomUp(self.source.as_ptr(), rgba.as_ptr(), rgba.len()) })?;
+        Ok(())
     }
     pub fn monitor(hardware: Hardware, m: Monitor) -> Result<Self, Error> {
         Self::create(hardware, m.index as i32, 0, 0, Some(&m))

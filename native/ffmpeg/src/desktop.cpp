@@ -139,6 +139,7 @@ struct Source {
         return S_OK;
     }
     ComPtr<ID3D11Texture2D> pattern;
+    bool external=false, uploaded=false;
     ComPtr<ID3D11RenderTargetView> target;
     ComPtr<ID3D11DeviceContext1> paint;
     ~Source(){ av_buffer_unref(&pool); av_buffer_unref(&device); }
@@ -189,6 +190,22 @@ struct Source {
             if(desc.Rotation!=DXGI_MODE_ROTATION_IDENTITY) return DXGI_ERROR_UNSUPPORTED;
             w=desc.ModeDesc.Width;
             h=desc.ModeDesc.Height;
+        }else if(output==-2){
+            external=true;
+            D3D11_TEXTURE2D_DESC desc={};
+            desc.Width=w;
+            desc.Height=h;
+            desc.Format=DXGI_FORMAT_R8G8B8A8_UNORM;
+            desc.ArraySize=desc.MipLevels=desc.SampleDesc.Count=1;
+            desc.Usage=D3D11_USAGE_DYNAMIC;
+            desc.CPUAccessFlags=D3D11_CPU_ACCESS_WRITE;
+            desc.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+            CHECK(gpu->CreateTexture2D(&desc,nullptr,&upload));
+            desc.Usage=D3D11_USAGE_DEFAULT;
+            desc.CPUAccessFlags=0;
+            desc.BindFlags=D3D11_BIND_RENDER_TARGET|D3D11_BIND_SHADER_RESOURCE;
+            CHECK(gpu->CreateTexture2D(&desc,nullptr,&pattern));
+            gpu->GetImmediateContext(&write);
         }else{
             D3D11_TEXTURE2D_DESC desc={};
             desc.Width=w;
@@ -254,7 +271,10 @@ struct Source {
             CHECK(resource.As(&texture));
             if(capture) CHECK(transfer(texture));
         }else{
-            draw((UINT)(pts/1000));
+            if(external){
+                if(!uploaded) return E_INVALIDARG;
+                uploaded=false;
+            }else draw((UINT)(pts/1000));
             texture=pattern;
         }
         AVFrame *frame=av_frame_alloc();
@@ -280,6 +300,18 @@ extern "C" HRESULT yukiSource(Source **out,int amd,int output,UINT *w,UINT *h,co
     *w=source->vp.width;
     *h=source->vp.height;
     *out=source.release();
+    return S_OK;
+}
+extern "C" HRESULT yukiUploadBottomUp(Source *s,const unsigned char* src,size_t len){
+    size_t stride=s->vp.width*4;
+    if(!s->external || len!=stride*s->vp.height) return E_INVALIDARG;
+    D3D11_MAPPED_SUBRESOURCE map={};
+    CHECK(s->write->Map(s->upload.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&map));
+    for(UINT y=0;y<s->vp.height;y++)
+        memcpy((unsigned char*)map.pData+y*map.RowPitch,src+(s->vp.height-1-y)*stride,stride);
+    s->write->Unmap(s->upload.Get(),0);
+    s->write->CopyResource(s->pattern.Get(),s->upload.Get());
+    s->uploaded=true;
     return S_OK;
 }
 extern "C" HRESULT yukiCapture(Source *s,UINT wait,int64_t pts,AVFrame **out){

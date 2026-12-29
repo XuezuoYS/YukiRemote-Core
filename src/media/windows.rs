@@ -115,6 +115,15 @@ fn transmit(
     }
     Ok(())
 }
+/// Bottom-up tightly packed RGBA. False skips an unchanged frame.
+pub trait RgbaSource {
+    fn size(&self) -> (u16, u16);
+    fn read(&mut self, pixels: &mut [u8]) -> Result<bool>;
+}
+enum Capture<'a> {
+    Native(Source),
+    External(&'a mut dyn RgbaSource),
+}
 impl Run {
     /// Capture only the selected local output. Permissions are checked before opening the desktop.
     pub fn send(&self, peer: &Connection, source: Source) -> Result<SendStats> {
@@ -136,6 +145,24 @@ impl Run {
         stopped: impl Fn() -> bool,
         mut target: impl FnMut(Duration, &SendStats) -> Target,
     ) -> Result<SendStats> {
+        self.sendLoop(peer, Capture::Native(source), stopped, &mut target)
+    }
+    pub fn sendRgbaUntil(
+        &self,
+        peer: &Connection,
+        source: &mut dyn RgbaSource,
+        stopped: impl Fn() -> bool,
+        target: impl FnMut(Duration, &SendStats) -> Target,
+    ) -> Result<SendStats> {
+        self.sendLoop(peer, Capture::External(source), stopped, target)
+    }
+    fn sendLoop(
+        &self,
+        peer: &Connection,
+        mut source: Capture<'_>,
+        stopped: impl Fn() -> bool,
+        mut target: impl FnMut(Duration, &SendStats) -> Target,
+    ) -> Result<SendStats> {
         let rt = Handle::try_current()?;
         let mut config = self.config;
         if config.fps == 0 || config.fps > 480 || self.duration > Duration::from_secs(3600) {
@@ -147,10 +174,22 @@ impl Run {
         if stopped() {
             return Ok(SendStats::default());
         }
-        let mut desktop = match source {
-            Source::Monitor(m) => Desktop::monitor(config.hardware, m)?,
-            Source::Display(index) => Desktop::open(config.hardware, index)?,
-            Source::Pattern => Desktop::pattern(config.hardware, config.width, config.height)?,
+        let mut rgba = Vec::new();
+        let mut desktop = match &mut source {
+            Capture::External(input) => {
+                let (w, h) = input.size();
+                if u32::from(w) * u32::from(h) > 16_777_216 {
+                    return Err("source too large".into());
+                }
+                let desktop = Desktop::rgba(config.hardware, w, h)?;
+                rgba.resize(usize::from(w) * usize::from(h) * 4, 0);
+                desktop
+            }
+            Capture::Native(source) => match *source {
+                Source::Monitor(m) => Desktop::monitor(config.hardware, m)?,
+                Source::Display(index) => Desktop::open(config.hardware, index)?,
+                Source::Pattern => Desktop::pattern(config.hardware, config.width, config.height)?,
+            },
         };
         (config.width, config.height) = desktop.size();
         let mut stats = SendStats {
@@ -210,6 +249,16 @@ impl Run {
             }
             let elapsed = now.saturating_duration_since(self.epoch);
             let pts = (elapsed.as_nanos() * 90000 / 1_000_000_000) as i64;
+            if let Capture::External(input) = &mut source {
+                if !input.read(&mut rgba)? {
+                    next = now + step;
+                    continue;
+                }
+                if stopped() {
+                    break;
+                }
+                desktop.uploadBottomUp(&rgba)?;
+            }
             let Some(frame) = desktop.capture(5, pts)? else {
                 continue;
             };

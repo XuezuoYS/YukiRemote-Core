@@ -151,3 +151,9 @@ cargo run --locked --release --features input,streaming,ffmpeg --example desktop
 `Monitor::enumerate` 返回未旋转的活动屏幕、编码硬件和跨卡提示。`Source::Monitor` 打开前核对显卡、屏幕名和桌面坐标。显示器和编码设备不在同一显卡时，经暂存纹理读回并上传。切屏时先取消旧任务，再启动新任务。视频发送用 `sendUntil`，音频用 `sendAudioUntil` 和 `playAudioUntil`，取消回调需能快速返回。
 
 启用 json 后可用 `desktop::Control` 交换桌面控制信息。消息限 4096 字节，首部为 YD 和版本字节 1。仅在已授权的活跃会话内处理。视频、系统声和输入分别检查权限。画质的两种预算互斥，接收端调用 `Quality::estimate` 验证档位并计算初始编码目标。
+
+## 外部 RGBA 帧
+
+Windows 端用 `Run::sendRgbaUntil` 接收 `RgbaSource`。启动时提供固定宽高，宽高为偶数且像素总数不超过 16777216。按从下往上的顺序写入紧密排列的 RGBA 数据，写满一帧返回 true，跳过重复帧返回 false。源尺寸改变时结束本次调用并释放输入。调用方负责决定是否重新打开源。
+
+上传线程写动态纹理，复制到默认 D3D11 纹理后交给视频处理器，沿用桌面编码的画质切换、反馈和关键帧逻辑。Core 不加载模拟器组件。桌面控制消息只交换授权后的实例编号、原始尺寸和可用输入能力，不接受本机路径。
