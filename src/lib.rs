@@ -13,3 +13,6 @@ pub mod media;
 
 #[cfg(feature = "network")]
 pub mod network;
+
+#[cfg(feature = "json")]
+pub mod desktop;

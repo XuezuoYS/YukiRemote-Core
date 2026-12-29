@@ -62,6 +62,7 @@ unsafe extern "C" {
         fps: c_int,
         bitrate: c_int,
         source: *const c_void,
+        adapter: c_int,
     ) -> c_int;
     fn yukiSurface(ctx: *mut c_void, out: *mut *mut c_void) -> c_int;
     fn yukiDimensions(frame: *const c_void, width: *mut i32, height: *mut i32);
@@ -185,6 +186,23 @@ impl Codec {
         [width, height, fps, bitrate]: [i32; 4],
         source: Option<&GpuFrame>,
     ) -> Result<Self, Error> {
+        Self::openAdapter(
+            format,
+            hardware,
+            mode,
+            [width, height, fps, bitrate],
+            source,
+            -1,
+        )
+    }
+    fn openAdapter(
+        format: i32,
+        hardware: Hardware,
+        mode: Mode,
+        [width, height, fps, bitrate]: [i32; 4],
+        source: Option<&GpuFrame>,
+        adapter: i32,
+    ) -> Result<Self, Error> {
         let mut ptr = std::ptr::null_mut();
         // SAFETY: yukiOpen returns a unique owned context only on success.
         check(unsafe {
@@ -198,6 +216,7 @@ impl Codec {
                 fps,
                 bitrate,
                 source.map_or(std::ptr::null(), |f| f.0.as_ptr()),
+                adapter,
             )
         })?;
         Ok(Self {
@@ -298,6 +317,18 @@ impl Drop for GpuFrame {
 }
 pub struct GpuDecoder(Codec);
 impl GpuDecoder {
+    #[cfg(windows)]
+    pub fn onAdapter(codec: VideoCodec, index: u16) -> Result<Self, Error> {
+        Codec::openAdapter(
+            codec as i32,
+            Hardware::Nvidia,
+            Mode::DecodeD3d11,
+            [0; 4],
+            None,
+            index.into(),
+        )
+        .map(Self)
+    }
     #[cfg(windows)]
     pub fn d3d11(codec: VideoCodec, hardware: Hardware) -> Result<Self, Error> {
         Codec::open(codec as i32, hardware, Mode::DecodeD3d11, [0; 4], None).map(Self)

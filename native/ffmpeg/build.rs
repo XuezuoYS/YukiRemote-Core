@@ -25,7 +25,14 @@ fn main() {
             for dll in ["avcodec-62.dll", "avutil-60.dll", "swresample-6.dll"] {
                 let file = root.join("bin").join(dll);
                 println!("cargo:rerun-if-changed={}", file.display());
-                std::fs::copy(file, out.join(dll)).expect("missing FFmpeg 8 runtime DLL");
+                // A parent integration test may have the same DLL mapped while Flutter rebuilds.
+                let target = out.join(dll);
+                if let Err(error) = std::fs::copy(&file, &target) {
+                    let source = std::fs::read(&file).expect("missing FFmpeg 8 runtime DLL");
+                    if !std::fs::read(&target).is_ok_and(|bytes| bytes == source) {
+                        panic!("cannot install {dll}: {error}");
+                    }
+                }
             }
         }
     } else if windows {

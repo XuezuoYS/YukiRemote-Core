@@ -143,3 +143,11 @@ cargo run --locked --release --features input,streaming,ffmpeg --example desktop
 `--input` 在同一连接中反向发送合成的键鼠事件。可加 `--amd` 或 `--vary`。默认用合成画面和静音探测，接收端只核对按键、累计位移和最终位置，不注入系统输入。
 
 每毫秒生成一个合成位置，按实际调度时间批量补齐，按 8 ms 目标节拍处理。可靠延迟从发送调用开始，移动延迟从最新样本的模拟采集时刻开始，都计算到接收处理完成。仅统计生效的事件。采样数、发送数和生效数分别统计，不能把合并或乱序过滤都算成网络丢包。
+
+## Windows 嵌入式播放
+
+保留定时预览接口。嵌入 GUI 时用 `Run::renderFrames` 指定 DXGI 适配器序号，回调在解码线程借用 GPU 帧。`SharedVideo::convert` 输出 BGRA 的 D3D11 纹理指针，调用方跨回调持有时必须增加 COM 引用，用完释放。纹理池轮换复用，不要把指针当成永久不变的帧内容。
+
+`Monitor::enumerate` 返回未旋转的活动屏幕、编码硬件和跨卡提示。`Source::Monitor` 打开前核对显卡、屏幕名和桌面坐标。显示器和编码设备不在同一显卡时，经暂存纹理读回并上传。切屏时先取消旧任务，再启动新任务。视频发送用 `sendUntil`，音频用 `sendAudioUntil` 和 `playAudioUntil`，取消回调需能快速返回。
+
+启用 json 后可用 `desktop::Control` 交换桌面控制信息。消息限 4096 字节，首部为 YD 和版本字节 1。仅在已授权的活跃会话内处理。视频、系统声和输入分别检查权限。画质的两种预算互斥，接收端调用 `Quality::estimate` 验证档位并计算初始编码目标。

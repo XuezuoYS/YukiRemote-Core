@@ -70,6 +70,14 @@ fn sleepTo(time: Instant) {
 }
 impl Run {
     pub fn sendAudio(&self, peer: &Connection, source: AudioSource) -> Result<AudioStats> {
+        self.sendAudioUntil(peer, source, || false)
+    }
+    pub fn sendAudioUntil(
+        &self,
+        peer: &Connection,
+        source: AudioSource,
+        stopped: impl Fn() -> bool,
+    ) -> Result<AudioStats> {
         if !peer.audioEnabled() {
             return Err(NetworkError::AccessDenied.into());
         }
@@ -77,6 +85,9 @@ impl Run {
         let mut codec = Codec::opusEncoder(96000)?;
         let mut stats = AudioStats::default();
         sleepTo(self.epoch);
+        if stopped() {
+            return Ok(stats);
+        }
         let mut capture = match source {
             AudioSource::System => Some(Loopback::open()?),
             AudioSource::Pattern => None,
@@ -85,7 +96,7 @@ impl Run {
         let mut scratch = [0; 19200];
         let mut index = 0u32;
         let end = self.epoch + self.duration;
-        while Instant::now() < end {
+        while Instant::now() < end && !stopped() {
             let mut due = self.epoch + TICK * (index + 1);
             if Instant::now().saturating_duration_since(due) > TICK {
                 index = (self.epoch.elapsed().as_millis() / 20) as u32;
@@ -133,6 +144,9 @@ impl Run {
             }
             let pts = index * SAMPLES;
             for packet in codec.push(&pcm, pts.into(), false)? {
+                if stopped() {
+                    break;
+                }
                 rt.block_on(async {
                     timeout(
                         Duration::from_millis(250),
@@ -163,6 +177,17 @@ impl Run {
         clock: &AudioClock,
         mode: PlaybackMode,
     ) -> Result<AudioStats> {
+        self.playAudioUntil(peer, sink, clock, mode, || false, || false)
+    }
+    pub fn playAudioUntil(
+        &self,
+        peer: &Connection,
+        sink: AudioSink,
+        clock: &AudioClock,
+        mode: PlaybackMode,
+        stopped: impl Fn() -> bool,
+        muted: impl Fn() -> bool,
+    ) -> Result<AudioStats> {
         if !peer.audioEnabled() {
             return Err(NetworkError::AccessDenied.into());
         }
@@ -176,13 +201,14 @@ impl Run {
         let mut due = self.epoch;
         let end = self.epoch + self.duration + Duration::from_millis(150);
         let mut pcm = [0u8; BYTES];
-        while Instant::now() < end {
+        while Instant::now() < end && !stopped() {
             let now = Instant::now();
             if next.is_none() || now < due {
                 let wait =
                     if next.is_none() { end } else { due.min(end) }.saturating_duration_since(now);
-                if let Ok(packet) = rt.block_on(async { timeout(wait, peer.receiveAudio()).await })
-                {
+                if let Ok(packet) = rt.block_on(async {
+                    timeout(wait.min(Duration::from_millis(80)), peer.receiveAudio()).await
+                }) {
                     let frame = packet?;
                     stats.packets += 1;
                     let pts = frame.timestamp;
@@ -227,7 +253,7 @@ impl Run {
                     sample.copy_from_slice(&value.to_le_bytes());
                 }
             }
-            if matches!(sink, AudioSink::SilentProbe) {
+            if muted() || matches!(sink, AudioSink::SilentProbe) {
                 pcm.fill(0);
             }
             loop {

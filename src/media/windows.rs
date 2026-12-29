@@ -16,6 +16,7 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>
 #[derive(Clone, Copy)]
 pub enum Source {
     Display(u16),
+    Monitor(super::ffmpeg::desktop::Monitor),
     Pattern,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -126,6 +127,15 @@ impl Run {
         source: Source,
         mut target: impl FnMut(Duration, &SendStats) -> Target,
     ) -> Result<SendStats> {
+        self.sendUntil(peer, source, || false, &mut target)
+    }
+    pub fn sendUntil(
+        &self,
+        peer: &Connection,
+        source: Source,
+        stopped: impl Fn() -> bool,
+        mut target: impl FnMut(Duration, &SendStats) -> Target,
+    ) -> Result<SendStats> {
         let rt = Handle::try_current()?;
         let mut config = self.config;
         if config.fps == 0 || config.fps > 480 || self.duration > Duration::from_secs(3600) {
@@ -134,7 +144,11 @@ impl Run {
         if peer.videoFormat() != Some(config.codec.into()) {
             return Err(NetworkError::TrackUnavailable.into());
         }
+        if stopped() {
+            return Ok(SendStats::default());
+        }
         let mut desktop = match source {
+            Source::Monitor(m) => Desktop::monitor(config.hardware, m)?,
             Source::Display(index) => Desktop::open(config.hardware, index)?,
             Source::Pattern => Desktop::pattern(config.hardware, config.width, config.height)?,
         };
@@ -152,7 +166,7 @@ impl Run {
         let end = self.epoch + self.duration;
         let mut feedback = self.epoch;
 
-        while Instant::now() < end {
+        while Instant::now() < end && !stopped() {
             // Use the interval before the next capture for pool/encoder work.
             let setup = Instant::now();
             let desired =
@@ -191,7 +205,7 @@ impl Run {
                 std::thread::sleep(delay)
             }
             let now = Instant::now();
-            if now >= end {
+            if now >= end || stopped() {
                 break;
             }
             let elapsed = now.saturating_duration_since(self.epoch);
@@ -199,6 +213,9 @@ impl Run {
             let Some(frame) = desktop.capture(5, pts)? else {
                 continue;
             };
+            if stopped() {
+                break;
+            }
             stats.captured += 1;
             next = if now.duration_since(next) >= step {
                 now + step
@@ -242,7 +259,9 @@ impl Run {
                 feedback = now + Duration::from_millis(250);
             }
         }
-        if let Some(mut enc) = encoder {
+        if !stopped()
+            && let Some(mut enc) = encoder
+        {
             transmit(&rt, peer, enc.finish()?, &mut stats)?
         }
         Ok(stats)
@@ -270,12 +289,59 @@ impl Run {
         mode: PlaybackMode,
         mut onPresent: impl FnMut(u32, Instant),
     ) -> Result<RenderStats> {
+        self.renderLoop(
+            peer,
+            clock,
+            mode,
+            || false,
+            None,
+            |frame, preview| {
+                if preview.present(frame)? {
+                    onPresent(frame.pts() as u32, Instant::now());
+                    Ok(true)
+                } else {
+                    Ok(false)
+                }
+            },
+        )
+    }
+    /// Decode directly to a caller-owned GPU sink without opening a preview window.
+    pub fn renderFrames(
+        &self,
+        peer: &Connection,
+        clock: Option<&AudioClock>,
+        mode: PlaybackMode,
+        adapter: u16,
+        stopped: impl Fn() -> bool,
+        mut output: impl FnMut(&super::ffmpeg::GpuFrame) -> Result<bool>,
+    ) -> Result<RenderStats> {
+        self.renderLoop(peer, clock, mode, stopped, Some(adapter), |frame, _| {
+            output(frame)
+        })
+    }
+    fn renderLoop(
+        &self,
+        peer: &Connection,
+        clock: Option<&AudioClock>,
+        mode: PlaybackMode,
+        stopped: impl Fn() -> bool,
+        adapter: Option<u16>,
+        mut output: impl FnMut(&super::ffmpeg::GpuFrame, &mut Preview) -> Result<bool>,
+    ) -> Result<RenderStats> {
         if peer.videoFormat() != Some(self.config.codec.into()) {
             return Err(NetworkError::TrackUnavailable.into());
         }
         let rt = Handle::try_current()?;
-        let mut decoder = GpuDecoder::d3d11(self.config.codec, self.config.hardware)?;
-        let mut preview = Preview::prepare(&decoder, self.config.width, self.config.height)?;
+        let open = || match adapter {
+            Some(index) => GpuDecoder::onAdapter(self.config.codec, index),
+            None => GpuDecoder::d3d11(self.config.codec, self.config.hardware),
+        };
+        let mut decoder = open()?;
+        let mut preview = if adapter.is_none() {
+            Preview::prepare(&decoder, self.config.width, self.config.height)?
+        } else {
+            Preview::default()
+        };
         let mut stats = RenderStats::default();
         let end = self.epoch + self.duration + Duration::from_millis(500);
         let mut last = None;
@@ -305,7 +371,7 @@ impl Run {
             if !delay.is_zero() {
                 std::thread::sleep(delay);
             }
-            if preview.present(&surface)? {
+            if !stopped() && output(&surface, preview)? {
                 if let Some(at) = due {
                     let now = Instant::now();
                     let skew = now.max(at).duration_since(now.min(at)).as_micros() as u64;
@@ -317,11 +383,13 @@ impl Run {
                     stats.peakSkewUs = stats.peakSkewUs.max(skew);
                 }
                 stats.presented += 1;
-                onPresent(timestamp, Instant::now());
             }
             Ok(())
         };
         while let Some(wait) = end.checked_duration_since(Instant::now()) {
+            if stopped() {
+                return Ok(stats);
+            }
             let frame = match rt.block_on(async {
                 timeout(wait.min(Duration::from_millis(100)), peer.receiveVideo()).await
             }) {
@@ -363,7 +431,7 @@ impl Run {
                     }
                     waiting = self.config.codec == super::ffmpeg::VideoCodec::H264;
                     rt.block_on(peer.requestKeyframe())?;
-                    decoder = GpuDecoder::d3d11(self.config.codec, self.config.hardware)?;
+                    decoder = open()?;
                     preview = Preview::default();
                 }
             }

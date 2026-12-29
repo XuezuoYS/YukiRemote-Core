@@ -1,3 +1,4 @@
+#include <stdio.h>
 #include <libavcodec/avcodec.h>
 #include <libavutil/hwcontext.h>
 #include <libavutil/imgutils.h>
@@ -41,20 +42,23 @@ static enum AVPixelFormat chooseSurface(AVCodecContext *ctx, const enum AVPixelF
     return AV_PIX_FMT_NONE;
 }
 
-static int openHardware(AVCodecContext *ctx, int amd, int d3d) {
+static int openHardware(AVCodecContext *ctx, int amd, int d3d, int adapter) {
     AVDictionary *options = NULL;
-    if (amd || d3d) {
+    char index[16];
+    if (adapter >= 0) {
+        snprintf(index,sizeof(index),"%d",adapter);
+    } else if (amd || d3d) {
         int result = av_dict_set(&options,"vendor_id",amd ? "0x1002" : "0x10de",0);
         if (result < 0) return result;
     }
     int result = av_hwdevice_ctx_create(&ctx->hw_device_ctx,
-        (amd || d3d) ? AV_HWDEVICE_TYPE_D3D11VA : AV_HWDEVICE_TYPE_CUDA, NULL,options,0);
+        (amd || d3d) ? AV_HWDEVICE_TYPE_D3D11VA : AV_HWDEVICE_TYPE_CUDA, adapter >= 0 ? index : NULL,options,0);
     av_dict_free(&options);
     if (result >= 0) ctx->get_format = chooseSurface;
     return result;
 }
 
-int yukiOpen(Codec **out, int format, int amd, int mode, int width, int height, int fps, int bitrate, const AVFrame *source) {
+int yukiOpen(Codec **out, int format, int amd, int mode, int width, int height, int fps, int bitrate, const AVFrame *source, int adapter) {
     const int encode = mode == 1;
     static const char *names[][3] = {
         {"h264","h264_nvenc","h264_amf"},
@@ -129,7 +133,7 @@ int yukiOpen(Codec **out, int format, int amd, int mode, int width, int height, 
     } else {
         ctx->max_pixels=8192LL*8192;
         ctx->flags|=AV_CODEC_FLAG_LOW_DELAY;
-        result=openHardware(ctx,amd,mode==2);
+        result=openHardware(ctx,amd,mode==2,adapter);
         if (result<0) goto fail;
     }
 #undef SET_OPTION

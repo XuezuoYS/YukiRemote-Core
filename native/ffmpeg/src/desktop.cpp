@@ -69,16 +69,81 @@ struct Processor {
     }
 };
 
+struct Monitor {
+    LUID luid;
+    UINT vendor, index;
+    RECT rect;
+    WCHAR name[32];
+};
+
+extern "C" HRESULT yukiMonitors(Monitor* items,UINT* count,UINT* encoders){
+    ComPtr<IDXGIFactory1> factory;
+    CHECK(CreateDXGIFactory1(IID_PPV_ARGS(&factory)));
+    UINT n=0;
+    for(UINT i=0;;i++){
+        ComPtr<IDXGIAdapter1> adapter;
+        HRESULT hr=factory->EnumAdapters1(i,&adapter);
+        if(hr==DXGI_ERROR_NOT_FOUND) break;
+        CHECK(hr);
+        DXGI_ADAPTER_DESC1 gpu={};
+        CHECK(adapter->GetDesc1(&gpu));
+        if(gpu.Flags&DXGI_ADAPTER_FLAG_SOFTWARE) continue;
+        if(gpu.VendorId==0x10de) *encoders|=1;
+        if(gpu.VendorId==0x1002) *encoders|=2;
+        for(UINT j=0;j<32 && n<*count;j++){
+            ComPtr<IDXGIOutput> display;
+            hr=adapter->EnumOutputs(j,&display);
+            if(hr==DXGI_ERROR_NOT_FOUND) break;
+            CHECK(hr);
+            DXGI_OUTPUT_DESC desc={};
+            CHECK(display->GetDesc(&desc));
+            if(!desc.AttachedToDesktop || desc.Rotation!=DXGI_MODE_ROTATION_IDENTITY) continue;
+            auto& m=items[n++];
+            m={gpu.AdapterLuid,gpu.VendorId,j,desc.DesktopCoordinates,{}};
+            memcpy(m.name,desc.DeviceName,sizeof(m.name));
+        }
+    }
+    *count=n;
+    return S_OK;
+}
+
 struct Source {
     AVBufferRef *device=nullptr, *pool=nullptr;
     Processor vp;
     ComPtr<IDXGIOutputDuplication> duplication;
+    ComPtr<ID3D11Device> capture;
+    ComPtr<ID3D11DeviceContext> read,write;
+    ComPtr<ID3D11Texture2D> staging,upload;
+
+    HRESULT transfer(ComPtr<ID3D11Texture2D>& frame){
+        if(!staging){
+            D3D11_TEXTURE2D_DESC desc={};
+            frame->GetDesc(&desc);
+            desc.Usage=D3D11_USAGE_STAGING;
+            desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+            desc.MiscFlags=desc.BindFlags=0;
+            CHECK(capture->CreateTexture2D(&desc,nullptr,&staging));
+            desc.Usage=D3D11_USAGE_DEFAULT;
+            desc.CPUAccessFlags=0;
+            desc.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+            ComPtr<ID3D11Device> encoder;
+            write->GetDevice(&encoder);
+            CHECK(encoder->CreateTexture2D(&desc,nullptr,&upload));
+        }
+        read->CopyResource(staging.Get(),frame.Get());
+        D3D11_MAPPED_SUBRESOURCE map={};
+        CHECK(read->Map(staging.Get(),0,D3D11_MAP_READ,0,&map));
+        write->UpdateSubresource(upload.Get(),0,nullptr,map.pData,map.RowPitch,0);
+        read->Unmap(staging.Get(),0);
+        frame=upload;
+        return S_OK;
+    }
     ComPtr<ID3D11Texture2D> pattern;
     ComPtr<ID3D11RenderTargetView> target;
     ComPtr<ID3D11DeviceContext1> paint;
     ~Source(){ av_buffer_unref(&pool); av_buffer_unref(&device); }
 
-    HRESULT open(int amd,int output,UINT w,UINT h){
+    HRESULT open(int amd,int output,UINT w,UINT h,const Monitor* monitor){
         AVDictionary *options=nullptr;
         if(av_dict_set(&options,"vendor_id",amd?"0x1002":"0x10de",0)<0) return E_OUTOFMEMORY;
         int rc=av_hwdevice_ctx_create(&device,AV_HWDEVICE_TYPE_D3D11VA,nullptr,options,0);
@@ -93,9 +158,32 @@ struct Source {
             ComPtr<IDXGIOutput1> desktop;
             CHECK(gpu->QueryInterface(IID_PPV_ARGS(&dxgi)));
             CHECK(dxgi->GetAdapter(&adapter));
+            if(monitor){
+                DXGI_ADAPTER_DESC desc={};
+                CHECK(adapter->GetDesc(&desc));
+                if(memcmp(&desc.AdapterLuid,&monitor->luid,sizeof(LUID))){
+                    ComPtr<IDXGIFactory1> factory;
+                    CHECK(CreateDXGIFactory1(IID_PPV_ARGS(&factory)));
+                    for(UINT i=0;;i++){
+                        adapter.Reset();
+                        CHECK(factory->EnumAdapters(i,&adapter));
+                        CHECK(adapter->GetDesc(&desc));
+                        if(!memcmp(&desc.AdapterLuid,&monitor->luid,sizeof(LUID))) break;
+                    }
+                    CHECK(D3D11CreateDevice(adapter.Get(),D3D_DRIVER_TYPE_UNKNOWN,nullptr,0,nullptr,0,
+                        D3D11_SDK_VERSION,&capture,nullptr,&read));
+                    gpu->GetImmediateContext(&write);
+                }
+            }
             CHECK(adapter->EnumOutputs(output,&display));
+            if(monitor){
+                DXGI_OUTPUT_DESC d={};
+                CHECK(display->GetDesc(&d));
+                if(!d.AttachedToDesktop || !EqualRect(&d.DesktopCoordinates,&monitor->rect)
+                   || wcscmp(d.DeviceName,monitor->name)!=0) return DXGI_ERROR_ACCESS_LOST;
+            }
             CHECK(display.As(&desktop));
-            CHECK(desktop->DuplicateOutput(gpu,&duplication));
+            CHECK(desktop->DuplicateOutput(capture?capture.Get():gpu,&duplication));
             DXGI_OUTDUPL_DESC desc={};
             duplication->GetDesc(&desc);
             if(desc.Rotation!=DXGI_MODE_ROTATION_IDENTITY) return DXGI_ERROR_UNSUPPORTED;
@@ -164,6 +252,7 @@ struct Source {
             lease.owner=duplication.Get();
             if(!info.LastPresentTime.QuadPart) return S_FALSE;
             CHECK(resource.As(&texture));
+            if(capture) CHECK(transfer(texture));
         }else{
             draw((UINT)(pts/1000));
             texture=pattern;
@@ -184,10 +273,10 @@ struct Source {
     }
 };
 
-extern "C" HRESULT yukiSource(Source **out,int amd,int output,UINT *w,UINT *h){
+extern "C" HRESULT yukiSource(Source **out,int amd,int output,UINT *w,UINT *h,const Monitor* monitor){
     std::unique_ptr<Source> source(new(std::nothrow) Source());
     if(!source) return E_OUTOFMEMORY;
-    CHECK(source->open(amd,output,*w,*h));
+    CHECK(source->open(amd,output,*w,*h,monitor));
     *w=source->vp.width;
     *h=source->vp.height;
     *out=source.release();
@@ -302,3 +391,57 @@ extern "C" HRESULT yukiPresent(Preview **preview,const AVFrame *frame){
 }
 extern "C" HRESULT yukiPump(Preview *p){return p ? p->pump() : S_OK;}
 extern "C" void yukiEndPreview(Preview *p){delete p;}
+
+// Convert on the decoder device. The consumer retains its own COM reference.
+struct SharedVideo {
+    Processor vp;
+    ComPtr<ID3D11Device> gpu;
+    ComPtr<ID3D11DeviceContext> context;
+    ComPtr<ID3D11Texture2D> ring[3];
+    ComPtr<ID3D11Query> done;
+    UINT next=0;
+
+    HRESULT init(ID3D11Device* device,UINT w,UINT h){
+        gpu=device;
+        gpu->GetImmediateContext(&context);
+        CHECK(vp.init(device,w,h,false));
+        D3D11_TEXTURE2D_DESC desc={};
+        desc.Width=w;
+        desc.Height=h;
+        desc.SampleDesc.Count=desc.MipLevels=desc.ArraySize=1;
+        desc.Format=DXGI_FORMAT_B8G8R8A8_UNORM;
+        desc.BindFlags=D3D11_BIND_RENDER_TARGET|D3D11_BIND_SHADER_RESOURCE;
+        desc.MiscFlags=D3D11_RESOURCE_MISC_SHARED;
+        for(auto& entry:ring) CHECK(gpu->CreateTexture2D(&desc,nullptr,&entry));
+        D3D11_QUERY_DESC query={D3D11_QUERY_EVENT,0};
+        return gpu->CreateQuery(&query,&done);
+    }
+};
+extern "C" HRESULT yukiShare(SharedVideo** slot,const AVFrame* f, ID3D11Texture2D** out){
+    if(f->format!=AV_PIX_FMT_D3D11 || !f->hw_frames_ctx || f->width<=0 || f->height<=0) return E_INVALIDARG;
+    auto* from=(ID3D11Texture2D*)f->data[0];
+    ComPtr<ID3D11Device> gpu;
+    from->GetDevice(&gpu);
+    auto* s=*slot;
+    if(!s || s->gpu.Get()!=gpu.Get() || s->vp.width!=(UINT)f->width || s->vp.height!=(UINT)f->height){
+        std::unique_ptr<SharedVideo> replacement(new(std::nothrow) SharedVideo());
+        if(!replacement) return E_OUTOFMEMORY;
+        CHECK(replacement->init(gpu.Get(),f->width,f->height));
+        delete s;
+        s=*slot=replacement.release();
+    }
+    auto* to=s->ring[s->next++%3].Get();
+    CHECK(s->vp.convert(from,(UINT)(uintptr_t)f->data[1],to));
+    s->context->End(s->done.Get());
+    s->context->Flush();
+    const auto start=GetTickCount64();
+    HRESULT status;
+    while((status=s->context->GetData(s->done.Get(),nullptr,0,D3D11_ASYNC_GETDATA_DONOTFLUSH))==S_FALSE){
+        if(GetTickCount64()-start>500) return DXGI_ERROR_DEVICE_HUNG;
+        SwitchToThread();
+    }
+    CHECK(status);
+    *out=to;
+    return S_OK;
+}
+extern "C" void yukiDropShared(SharedVideo* s){ delete s; }
