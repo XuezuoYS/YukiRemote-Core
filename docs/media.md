@@ -19,7 +19,13 @@ Windows x64 发布包应把运行库放在程序同一目录，用户无需自�
 | [ffmpeg-20261226.tar.gz](https://codeload.github.com/FFmpeg/FFmpeg/tar.gz/aa9f7a5289e6f597d472ac07999080a699975ce7) | FFmpeg 源码 |
 | [recipes-20261226.tar.gz](https://codeload.github.com/FFmpeg-Builds/FFmpeg-Builds/tar.gz/a205323295fe2ab7b3b7c459c73cd5b025fdce48) | 上游构建脚本和补丁 |
 
-从 Core 根目录运行。输出目录需为新目录。
+从 Core 根目录操作。Windows 分发脚本需要 Python 3.11 以上版本。先准备外部库缓存，再运行打包命令。输出目录需为新目录。
+
+- 有本版本完整的 FFmpeg-source.zip 时，用 `python scripts/mediaSources.py --restore 路径/FFmpeg-source.zip` 恢复 external/。压缩包根目录的两份 tar.gz 按上表放入 runtime。
+- 首次从上游取源码时，先在 Python 虚拟环境中安装 `dulwich==1.2.22` 以读取 OpenCORE AMR，然后运行 `python scripts/mediaSources.py --fetch`。只在这一步联网。中断后重跑会复用摘要正确的文件。
+- 缓存在 runtime/external。摘要不符时先检查上游版本和压缩格式，保留旧文件备查。不要跳过校验或直接更新摘要。
+
+[各库核对记录](mediaLibraries.md)列出了 DLL、注册功能、头文件和额外构建输入。
 
 ```powershell
 $env:FFMPEG_DIR = (Resolve-Path runtime/ffmpeg-n8.1.4-49-gaa9f7a5289-win64-lgpl-shared-8.1).Path
@@ -29,7 +35,7 @@ python scripts/cargoBuild.py build --locked --features ffmpeg,streaming
 
 [打包脚本](../scripts/prepareMedia.ps1)核对 SDK 摘要后提取三个 DLL 和 LGPLv3 文本。[分发脚本](../scripts/mediaDistribution.py)核对 DLL 和源码摘要，从 DLL 读取配置，补齐 GPLv3 全文、构建说明和校验清单，生成 FFmpeg-source.zip。Client 打包直接复用分发脚本。升级时一起核对源码、构建脚本、编译器、配置和实际 DLL，再更新摘要。
 
-公开分发前按 [FFmpeg 官方清单](https://ffmpeg.org/legal.html) 核对外部库、专利及目标地区要求。源码包的 DEPENDENCIES.tsv 列出上游构建脚本引用的仓库，也包含未启用的组件。还需按本次实际链接情况核对外部库的许可、声明和源码要求。源码包不包含所有外部库源码。允许用户替换兼容动态库并调试修改。
+公开分发前按 [FFmpeg 官方清单](https://ffmpeg.org/legal.html) 核对外部库、专利及目标地区要求。源码包的 DEPENDENCIES.tsv 列出上游构建脚本引用的仓库，也包含未启用的组件。外部源码与运行库声明随包放在 external/，逐项记录见 mediaSources.tsv 和 Rust.tsv。允许用户替换兼容动态库并调试修改。
 
 ## 一次会话
 

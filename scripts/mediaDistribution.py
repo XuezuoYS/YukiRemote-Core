@@ -5,6 +5,9 @@ from pathlib import Path
 import re
 import tarfile
 import zipfile
+from tempfile import TemporaryDirectory
+
+import mediaNotices
 
 runtime = Path(__file__).resolve().parents[1] / "runtime"
 source = "aa9f7a5289e6f597d472ac07999080a699975ce7"
@@ -60,6 +63,10 @@ Copyright (c) 2000-2026 the FFmpeg developers. https://ffmpeg.org/
 Download {bundle} alongside the Windows packages. It contains:
 ffmpeg-20261226.tar.gz: https://github.com/FFmpeg/FFmpeg/tree/{source}
 recipes-20261226.tar.gz: https://github.com/FFmpeg-Builds/FFmpeg-Builds/tree/{recipes}
+external/: native archives, Rust crates and runtime license texts.
+mediaSources.tsv and Rust.tsv list their provenance and SHA-256 digests.
+See FFmpeg-THIRD-PARTY.txt for library notices. DEPENDENCIES.tsv lists all recipes,
+including optional and disabled ones. The recipes contain the upstream patches.
 SDK: https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/tag/autobuild-2026-12-26-12-40
 YukiRemote ships the three shared DLLs unchanged. You may replace them with
 compatible builds and debug those modifications. Close the app and host first.
@@ -75,7 +82,10 @@ Configure flags recorded in the distributed binary:
     contents = {name: checked(runtime / name, digest) for name, digest in inputs.items()}
     with tarfile.open(runtime / "ffmpeg-20261226.tar.gz") as tree:
         gpl = tree.extractfile(f"FFmpeg-{source}/COPYING.GPLv3").read()
+    external, licenses = mediaNotices.collect(directory)
+    contents.update(external)
     notices = {
+        "FFmpeg-THIRD-PARTY.txt": licenses,
         "FFmpeg-GPLv3.txt": gpl,
         "FFmpeg-README.txt": readme.encode(),
         "FFmpeg-SHA256.txt": "".join(f"{digest}  {name}\n" for name, digest in files.items()).encode(),
@@ -91,15 +101,24 @@ Configure flags recorded in the distributed binary:
             if sorted(archive.namelist()) != sorted(contents):
                 raise ValueError(bundle)
             for name, data in contents.items():
-                if archive.read(name) != data:
+                if isinstance(data, Path):
+                    with archive.open(name) as stream:
+                        digest = hashlib.file_digest(stream, "sha256").digest()
+                    with data.open("rb") as stream:
+                        if hashlib.file_digest(stream, "sha256").digest() != digest:
+                            raise ValueError(name)
+                elif archive.read(name) != data:
                     raise ValueError(name)
     else:
         for name, data in notices.items():
             (directory / name).write_bytes(data)
         output.mkdir(parents=True, exist_ok=True)
-        with zipfile.ZipFile(output / bundle, "w") as archive:
-            for name, data in contents.items():
-                archive.writestr(zipfile.ZipInfo(name), data)
+        with TemporaryDirectory(dir=output) as tmp:
+            staged = Path(tmp) / bundle
+            with zipfile.ZipFile(staged, "w") as archive:
+                for name, data in contents.items():
+                    archive.writestr(zipfile.ZipInfo(name), data.read_bytes() if isinstance(data, Path) else data)
+            staged.replace(output / bundle)
 
 
 if __name__ == "__main__":

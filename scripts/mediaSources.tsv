@@ -1,0 +1,67 @@
+file	sha256	evidence	source
+amf.tar	53b5f54ffbdd121a9ffe38ea6d8f851c6128696cf0b36b607486904a3d900bba	headers:AMF	https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/AMF/57ee0cfb0e1a08d9041f77435653794c1b012be0/
+aom.tar.gz	5866e42ddbcf90d4417452a280952b6079b372d3455d50ff1e1e3490ae216968	codec:libaom-av1	https://codeload.github.com/libsdl-org/aom/tar.gz/e0998479b3383b3e7f1cc62b5d8d44594e99287e
+brotli.tar.gz	790262e71bf8a9085e60faceea97da64e43a54ebef44ca132ae3b032cf1cbe75	codec:BrotliEncoderCreateInstance	https://codeload.github.com/google/brotli/tar.gz/eb91887887564007363be8e098a1809bae3967b0
+cairo.tar.gz	340db8b91877256abdd57293f5ca6f8cb83331d13ffdc598d0a8ac1483cd5253	codec:cairo_t	https://gitlab.freedesktop.org/cairo/cairo/-/archive/2b02ee86bd1595c1a354ec676324f7a323189fd3/cairo-2b02ee86bd1595c1a354ec676324f7a323189fd3.tar.gz
+dav1d.tar.gz	243b9d1f7b5c9e1b39ef9226283d20376e361e9ad4a40e4613576398778f7853	codec:libdav1d	https://codeload.github.com/videolan/dav1d/tar.gz/5d6387559f488f5f5216b8d057a917979c768e2b
+dlg.tar.gz	263a4a3777d9839e34cd41db988310659e0c00eab37beb7aedd30511a460133b	recipe:freetype	https://codeload.github.com/nyorain/dlg/tar.gz/395ccad2c1e0daae535c4d20bb0a3f2424648e17
+ffnvcodec.tar.gz	84cefa55265740888a269625474eda5bd018955c2302b72cfe7473ddc82f741f	headers:nvEncodeAPI.h	https://codeload.github.com/FFmpeg/nv-codec-headers/tar.gz/f2053071ea93137255b6dcf42e9b4c9e0965a44e
+fontconfig.tar.gz	49859f5c07369ea8c38142101b1600aeceea04e9b888b725b7e3bfcce41bef1f	codec:fontconfig	https://codeload.github.com/fontconfig/fontconfig/tar.gz/170b98cfabfb988b9e83b5e2b79f57b1b0e24f7a
+freetype.tar.gz	2b490b94b962a6278c2ffdc64603cfb2b6edb6389b9259458afa4cdabf128486	codec:FT_Init_FreeType	https://codeload.github.com/freetype/freetype/tar.gz/84255ea20269cfc0f92fd15cdfcd8afa1e7e9c8c
+fribidi.tar.gz	3e8c03cf8182ff3570a3696c7efd3c456f1fcf288a509b588abe67fc2ff4f630	recipe:pango	https://codeload.github.com/fribidi/fribidi/tar.gz/15393e4937aa95bcf865d92143735746aeb654fa
+GCC-GPL3.txt	8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903	swr:libgomp/	https://raw.githubusercontent.com/gcc-mirror/gcc/releases/gcc-16.2.0/COPYING3
+GCC-RUNTIME.txt	9d6b43ce4d8de0c878bf16b54d8e7a10d9bd42b75178153e3af6a815bdc90f74	swr:libgomp/	https://raw.githubusercontent.com/gcc-mirror/gcc/releases/gcc-16.2.0/COPYING.RUNTIME
+glib.tar.gz	97c60a852bac2dcf670ea5d60390ef746343e2a854109a88d4a3c3ae27e3708e	codec:g_hash_table_lookup	https://codeload.github.com/GNOME/glib/tar.gz/e712095f35f4f4d6398eece956869268b8c7c17c
+gnulib.tar.gz	47d072d66cd730a2e0e06969efa9d351be6ce371677bba50e207698b52cb2360	recipe:libiconv	https://codeload.github.com/coreutils/gnulib/tar.gz/8682727b796eb810e023bcdbe9a92f3ae6089952
+graphengine.tar.gz	60c8fc6427a2f966aee3bbaf329a4babedce57277c86076b9a3d355dc26528d9	codec:graphengine	https://codeload.github.com/sekrit-twc/graphengine/tar.gz/d75930072c16c4165403ddcbf40d901617daea38
+gvdb.tar.gz	77d6aa8e46185f0f8556a789f792e3add7d003b3315bf6619292316945af9a09	codec:gvdb_table_list_with_hash	https://codeload.github.com/GNOME/gvdb/tar.gz/93b9891602b0428e1303ba6e94b46de6a11314f8
+harfbuzz.tar.gz	322a479c9ce254955256524865de0eb325faafeb7010b1edbf910de69337e51c	codec:harfbuzz	https://codeload.github.com/harfbuzz/harfbuzz/tar.gz/8b91135df759d0a43ae1774ca9a9f4d2e07eb7fd
+highway.tar.gz	5124b0501c98d9930dbb065bfa1a5bbbd59ce0f12facb7e1e33aaef01a5f1f1a	recipe:libjxl	https://codeload.github.com/google/highway/tar.gz/457c891775a7397bdb0376bb1031e6e027af1c48
+kvazaar.tar.gz	c4b7d2b08909f43c83eccde39eb2cd65a9b0edd77cb0ca6f995a117804359a6b	codec:libkvazaar	https://codeload.github.com/ultravideo/kvazaar/tar.gz/e5f407fb94639e54ad9be62013d692dd0445fbbf
+lcevcdec.tar.gz	a981a7414cf49618cabf45bf2b0524ba80c27c9ba8831c6fcee888361c5da051	codec:lcevc_dec	https://codeload.github.com/v-novaltd/LCEVCdec/tar.gz/86aa4348d8418b04e25dba622bb74d57639a7dfb
+lcms2.tar.gz	09b9b9bed3cd3abde20fc1cbcd716aaa38b0813b5d7a17cd6cb1c73645e08a15	codec:lcms2:	https://codeload.github.com/mm2/Little-CMS/tar.gz/98220431139b5d71a9543fa8505e94846dc8fcdf
+libaribb24.tar.gz	651e88af3c8189d4faed538bee3affde360eb4698a70505765fc7e5653f5eb23	codec:libaribb24	https://codeload.github.com/nkoriyama/aribb24/tar.gz/5e9be272f96e00f15a2f3c5f8ba7e124862aec38
+libaribcaption.tar.gz	1617289c9b15fe9e7dc19b4db9e90744dbdc1c4f38146b30e5ee71799b7264a0	codec:libaribcaption	https://codeload.github.com/xqq/libaribcaption/tar.gz/f1fb3be467dab1418a114439e2e74924d93bfbb0
+libffi.tar.gz	92533bfa85c1c5c45b0867de6ae00c7bf2ff9e63ae063e654cdfc2a9b00b0168	codec:value_to_ffi_type	https://codeload.github.com/libffi/libffi/tar.gz/720d8f0c4f3f9b22135ab766c47fb5769cfcd41f
+libiconv.tar.gz	54751826b9398e65e37bc355c03ff8bbf1789d228bedb4e7626f306d8c55eaaa	codec:libiconv_t	https://codeload.github.com/arthenica/libiconv/tar.gz/71d2eed23e94264abb1fff81a2caedff0a6ce170
+libjxl.tar.gz	f00601d7a8bba062b41192e7024e1359ebaf6d01425807b574afded572367307	codec:libjxl	https://codeload.github.com/libjxl/libjxl/tar.gz/191cf7e134add38459a460624ddb5fe7a16a176c
+libmp3lame.tar	1433b0697d5aac96b97b3595f055fd6196f08190ab69ba8d53a94cbcf167e147	codec:libmp3lame	https://svn.code.sf.net/p/lame/svn/!svn/rvr/7175/trunk/lame/
+libogg.tar.gz	fd7ab06f9fe9ace6b75d4223cf9034c9648cbe9f16120a344ec82f27c605ca11	recipe:libvorbis	https://codeload.github.com/xiph/ogg/tar.gz/06a5e0262cdc28aa4ae6797627a783b5010440f0
+libopus.tar.gz	059f4c9a71c917c92cc93f4320f5cfc128887dff9b18177406b57a2898aae5b4	codec:libopus	https://codeload.github.com/xiph/opus/tar.gz/02ba31e11009478dfde4a0604f2e56a8cefd7548
+libpng.tar.gz	00f64afd2f5da6a17ca3760252f795d9dd10be36e3ef96f17dd5549202b27557	codec:libpng version	https://codeload.github.com/glennrp/libpng/tar.gz/cd08bc1a156bbea2a981977936c7405d985a06f6
+librsvg.tar.gz	264b4931ceaf19dfec48adf5c629a2f9627e6beb46724fb7ab0837e814b3b961	codec:librsvg	https://codeload.github.com/GNOME/librsvg/tar.gz/96cfcc3fd91df21ba982117dc8459f293837c908
+libtheora.tar.gz	b92c94380b3c86db5797e8f248373eecfc6230c8a0b374e64b4041645b0d2152	codec:libtheora	https://codeload.github.com/xiph/theora/tar.gz/28fd5ec77f0ad0e07a371cef1047828116f6bd8a
+libva.tar.gz	a16d2b604381997c321d5d97242a5495d6f2fd71e630e1c8c198045e5693c06e	util:libva: Failed;codec:libva info:	https://codeload.github.com/intel/libva/tar.gz/ef55beca983c7a6b0fa43ca6ae45a5a8e27a5a42
+libvorbis.tar.gz	bd0f08c8a63debdce27dd71de7d953f9c92e410d1cfe263220bcb49fff2ab749	codec:libvorbis	https://codeload.github.com/xiph/vorbis/tar.gz/1b75110b5a2754ba1931d82dd83cb822b266a21d
+libvpx.tar.gz	299749eb7e915aa08cb9249fb23207c7bb767b67e9e940d4bbf53d1b96aa002f	codec:libvpx-vp9	https://codeload.github.com/webmproject/libvpx/tar.gz/58d53b38c782b67b774b31a4701cfb0890aa6c40
+libwebp.tar.gz	31e93c17a76b70444bad10536c54aecd84637b80a3666da13d209cd05627b3f7	codec:libwebp	https://codeload.github.com/webmproject/libwebp/tar.gz/7dbad401961690e1803006f638add386ac38e6c4
+libxml2.tar.gz	51e136be877cce20790d79692441a566c0710ad8a48c0a27f4c3b40be4341040	codec:libxml2:	https://codeload.github.com/GNOME/libxml2/tar.gz/83ef3a465137a5cbddd9a41a3f426ffb105d6510
+mingw.tar.gz	bca1ee99077f708b55595f08c188f75fee457c6a3a7e306d46b6a9eda4e5103c	codec:mingw-w64;util:mingw-w64;swr:mingw-w64	https://codeload.github.com/mingw-w64/mingw-w64/tar.gz/fa932e4a585d459b0bb63ffae29fd74b8a67a24a
+MPL-2.0.txt	fab3dd6bdab226f1c08630b1dd917e11fcb4ec5e1e020e2c16f83a0a13863e85	codec:selectors-0.40.0	https://www.mozilla.org/media/MPL/2.0/index.815ca599c9df.txt
+onevpl.tar.gz	4eb1f3427bf75a9f88165cf816ea03fd264ac5de8346cc33614eba97c47e2d0d	codec:ONEVPL_DISPATCHER_LOG_FILE;util:ONEVPL_DISPATCHER_LOG_FILE	https://codeload.github.com/intel/libvpl/tar.gz/ec718e8ede859f16d29c3cdeba3a3025031bc83d
+openapv.tar.gz	9e6b3f1521db4129443c3d36553c5d9e3993b93b24f3766ebc523260f7c2a086	codec:liboapv	https://codeload.github.com/AcademySoftwareFoundation/openapv/tar.gz/c1d5c27c43b38345d9caa4fab23fb77384ec5179
+opencl-loader.tar.gz	a218ab81105882cf5364df17126a129a5767101ed70db3814d6509575f855625	util:OCL_ICD_ENABLE_TRACE	https://codeload.github.com/KhronosGroup/OpenCL-ICD-Loader/tar.gz/0681b9e7c4dca4ce378cf09dbf299de28ff545ac
+opencl.tar.gz	5f79886f95fbca86b16cae5a1a639e0316ab9a5cce7a26cab479310ac7d57f30	headers:CL	https://codeload.github.com/KhronosGroup/OpenCL-Headers/tar.gz/7bb4d0f409b4f8087e1a978f67f508d6fe9f2e7f
+opencore-amr.tar	346618fd93eb77c716830d09cc49735e3dda1a1be3def89ce4db3daca886ca0a	codec:libopencore_amrnb;codec:libopencore_amrwb	https://git.code.sf.net/p/opencore-amr/code#7dba8c32238418ce0b316a852b2224df586ca896
+openh264.tar.gz	5d47eb7faa039fa2a4c4b184090802d88a44706cc1d24febe9f26d195121d861	codec:libopenh264	https://codeload.github.com/cisco/openh264/tar.gz/d6f1960cdd746f6dc2702d90a4162d483b932782
+openjpeg.tar.gz	e723e8babb2188e8743308842bb1bfc9809f0375cd964cfeac2fb17285094321	codec:libopenjpeg	https://codeload.github.com/uclouvain/openjpeg/tar.gz/8314119b067c0fc77834731168daaebd379fdb12
+pango.tar.gz	f3e7fe9f7f6cd1e75e02c0ae1fd158ccd03257264a41a0011f62dd31ad433639	codec:Pango attribute	https://codeload.github.com/GNOME/pango/tar.gz/f6fbb7cc45e577fa95c95ee434282613b87822a7
+pcre2.tar.gz	29b064545916cc0e8435ea93d28b0fb24758caf76a3786f1bb60194abc1763f2	codec:PCRE2 JIT	https://codeload.github.com/PCRE2Project/pcre2/tar.gz/4f51bb7a506f8e2c7b89cfe08a8c07c832f5ad50
+pixman.tar.gz	f93b3cd41cefcecbb8a908d16ed085b93db95ae47938694dc88be967bc2e44fc	codec:PIXMAN_FORMAT_BPP	https://gitlab.freedesktop.org/pixman/pixman/-/archive/b88b92e512a33a222e08352e87ff90a57d33c7b5/pixman-b88b92e512a33a222e08352e87ff90a57d33c7b5.tar.gz
+pthread-win32.tar.gz	69ed7c97ec7396fe8a92c4c12fd1b251eceb4b9ed67d7d6e08aeedd7fda84cdf	recipe:vmaf	https://codeload.github.com/GerHobbelt/pthread-win32/tar.gz/06e7608bfe926d2bd7176c0b02be0c98f40cced4
+rav1e.tar.gz	ac56fef82e5f41b53d2c6088f4b0693380c389a55665a698ba768908ee17f073	codec:librav1e	https://codeload.github.com/xiph/rav1e/tar.gz/31435de9d76fddd38f6dcc31d4014574cebb2092
+Rust-Apache.txt	62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a	codec:20ddd01716a87c0fcf06ae4752d85a4abc15bcdf	https://raw.githubusercontent.com/rust-lang/rust/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/LICENSE-APACHE
+Rust-MIT.txt	b71bd43a069ca0641a9ecfe585ca7b3c53b5cc1608f8b68321168698e28b5ea1	codec:20ddd01716a87c0fcf06ae4752d85a4abc15bcdf	https://raw.githubusercontent.com/rust-lang/rust/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/LICENSE-MIT
+sljit.tar.gz	e9a44c124d209de45adf98ef9bfb274278093b0cd1e1571129e574be17a11362	recipe:pcre2	https://codeload.github.com/zherczeg/sljit/tar.gz/901c3dc5d3d8c3636d445b8e787d4a2115f981a0
+snappy.tar.gz	78767c8f8d9ac0eb26a7ab04ed33ed9b33b9de7f80434bc66d4792fb55c83cb8	codec:Snappy uncompress	https://codeload.github.com/google/snappy/tar.gz/946606459314e55d029c85f9a8c46f8809467f0f
+soxr.tar.gz	ae970b44833c7dd2b088d5928b27c7f1796198ff5bc5386b90393aaf33e53d51	swr:libsoxr-0.1.3	https://codeload.github.com/chirlu/soxr/tar.gz/945b592b70470e29f917f4de89b4281fbbd540c0
+svtav1.tar.gz	c6569e4f4f138c03e465b3f8487821ce4c26414d6a5e4c0c480d5b6a6c494dd3	codec:libsvtav1	https://codeload.github.com/AOMediaCodec/SVT-AV1/tar.gz/997cac9ccb55ca91e763019df61d89e5981a490e
+twolame.tar.gz	151d540b9821e2c1decb3e502a40e2fc9b151b10d0ad9a9d663fea62d3cbda75	codec:libtwolame	https://codeload.github.com/njh/twolame/tar.gz/8715b3b365ea2294d0c86b341c6e03960e35ede1
+uavs3d.tar.gz	1c1eb778b6080bc01493180ea7ae671c6444ce3aa760b5d021ba882eb0f9e3a0	codec:libuavs3d	https://codeload.github.com/uavs3/uavs3d/tar.gz/0e20d2c291853f196c68922a264bcd8471d75b68
+vmaf.tar.gz	a6920f318f54540bcfc5984df2fe401fd8067a196d9b8137907a4bc93bdd2b4d	codec:VMAF_integer_feature	https://codeload.github.com/Netflix/vmaf/tar.gz/159f2da61118d3b9f20f0ae39cf6bfa7a6057a82
+vulkan-headers.tar.gz	836b7b577972bbc7b263a0f42471dae3763f73b1c9936c07995abf53daaaa182	headers:vulkan	https://codeload.github.com/KhronosGroup/Vulkan-Headers/tar.gz/v1.4.372
+vulkan-loader.tar.gz	1cea0208588bd9d30379e7b83800dd7a32ca68d43c118642693be57782f8633d	util:vulkan-1.dll	https://codeload.github.com/BtbN/Vulkan-Shim-Loader/tar.gz/65b3936528cd92eb4ea3de485d03f858a3850484
+vvenc.tar.gz	a70ef4e4cf4979185e2ca1ee492887234413290d7a5b3c83a14a47c359f8ced0	codec:libvvenc	https://codeload.github.com/fraunhoferhhi/vvenc/tar.gz/529cef5f31baf6cf3cdd602c701e6314548164e7
+xz.tar.gz	5abfa04bf547fe16cf223f7710f2b86cebc4a6ae8f62c50b493dcf1025080f6c	codec:LZMA init error	https://codeload.github.com/tukaani-project/xz/tar.gz/59fe283691c0d18793e3aad43cdf45ea700a3972
+zimg.tar.gz	ec51a2bbfd0e8e66216f5f77d71888cbd4fcf5eea3f4fa4a840afc329620aad6	codec:zimg_filter_graph_build	https://codeload.github.com/sekrit-twc/zimg/tar.gz/61d7ab240bcb28a8f3161d36a7d27fb1a0576167
+zlib.tar.gz	26e00dca289fe8faaf881c2103e28bd522b544e5de4f57c998ced27876d76c23	util:zlib inflate;codec:Zlib resync	https://codeload.github.com/madler/zlib/tar.gz/3a4e51569cbdf19726935cd308e69d395d051935

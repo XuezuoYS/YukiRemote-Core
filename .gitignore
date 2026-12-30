@@ -25,3 +25,4 @@ target/
 *.pfx
 /secrets/
 /runtime/
+/scripts/__pycache__/
