@@ -1,14 +1,14 @@
 //! 活跃会话内的桌面控制消息。可靠通道上的 YD 与输入 YI、16 字节探测包分流。
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Copy, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Copy, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum Budget {
     Resolution(u16),
     Bitrate(u16),
 }
 
-#[derive(Debug, Copy, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Copy, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Quality {
     pub fps: u16,

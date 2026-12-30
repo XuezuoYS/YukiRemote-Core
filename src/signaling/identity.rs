@@ -73,6 +73,7 @@ impl Grant {
     )
 )]
 pub enum Request {
+    SettingsSupport,
     #[cfg(feature = "json")]
     Settings(super::settings::Operation),
     Login {
@@ -143,6 +144,7 @@ pub enum Request {
     )
 )]
 pub enum Response {
+    SettingsSupported,
     #[cfg(feature = "json")]
     Settings(super::settings::Reply),
     Challenge {
@@ -267,9 +269,11 @@ impl Request {
             Self::IceConfig { .. } | Self::CloseTemporary => true,
             Self::UpdateDevice { name, platform } => text(name, 96) && text(platform, 48),
             Self::SetGrant { approved, .. } => approved.valid(),
-            Self::Guest | Self::Heartbeat | Self::ListDevices { .. } | Self::RemoveGrant { .. } => {
-                true
-            }
+            Self::SettingsSupport
+            | Self::Guest
+            | Self::Heartbeat
+            | Self::ListDevices { .. }
+            | Self::RemoveGrant { .. } => true,
             Self::Login { account, .. } => text(account, 256),
             Self::Prove { proof } => text(proof, 16 * 1024),
             Self::PrepareSession { requested, .. } | Self::Pair { requested, .. } => {
@@ -328,7 +332,10 @@ impl Response {
                 approved: grant,
                 expiresInSeconds,
             } => controller != host && !grant.unattended && grant.valid() && *expiresInSeconds > 0,
-            Self::GuestReady { .. } | Self::HeartbeatAck | Self::DeviceUpdated => true,
+            Self::SettingsSupported
+            | Self::GuestReady { .. }
+            | Self::HeartbeatAck
+            | Self::DeviceUpdated => true,
             Self::Devices { items, more } => {
                 items.len() <= DEVICE_PAGE_SIZE
                     && (!more || items.len() == DEVICE_PAGE_SIZE)

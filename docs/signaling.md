@@ -138,6 +138,12 @@ yuki-remote-core = { path = "../YukiRemote-Core", default-features = false, feat
 - 信令版本、输入能力版本和媒体格式是三件独立的事。现有 JSON 消息没有携带编码偏好或输入代次。端点需另行约定，扩展协议时同步更新 Core 和兼容测试。
 - 身份消息的 `id` 用于关联请求，不提供去重或防重放。`DeviceRevoked` 作用于设备，`Signal::Revoke` 只结束对应会话。
 
+## 主控配置兼容性
+
+登录前可以发送一次 `settingsSupport`。收到同一请求号的 `settingsSupported` 即可继续在这条连接上登录。旧服务端可能直接断开，新客户端需重新建立连接，按旧流程登录并停用新版同步。该查询不建立身份，也不给访客读取配置的权利。
+
+原有 `quality`、`keyMap` 内容保持原样。新增的 `streamQuality` 复用桌面 Quality，以 fps 配合 resolution 或 bitrate。新增的 `layouts` 按 app 和 aspect 唯一标识方案，最多 64 套，每套沿用单套键位校验，仅允许 Android 导航键和触点目标。空数组可清除全部方案，整份内容仍限 24 KiB。
+
 ## 离线复测
 
 ```sh

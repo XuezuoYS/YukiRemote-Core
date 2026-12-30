@@ -15,10 +15,26 @@ pub enum Scope {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Kind {
+    StreamQuality,
+    Layouts,
     Preferences,
     Quality,
     KeyMap,
     Emulator,
+}
+
+impl Kind {
+    pub fn extended(self) -> bool {
+        matches!(self, Self::StreamQuality | Self::Layouts)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Layout {
+    pub app: String,
+    pub aspect: String,
+    pub entries: Vec<Binding>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -52,6 +68,8 @@ pub struct Binding {
     rename_all_fields = "camelCase"
 )]
 pub enum Contents {
+    StreamQuality(crate::desktop::Quality),
+    Layouts(Vec<Layout>),
     Preferences {
         theme: Theme,
         fullscreen: bool,
@@ -79,6 +97,8 @@ pub enum Contents {
 impl Contents {
     pub fn kind(&self) -> Kind {
         match self {
+            Self::StreamQuality(_) => Kind::StreamQuality,
+            Self::Layouts(_) => Kind::Layouts,
             Self::Preferences { .. } => Kind::Preferences,
             Self::Quality { .. } => Kind::Quality,
             Self::KeyMap(_) => Kind::KeyMap,
@@ -87,6 +107,29 @@ impl Contents {
     }
     pub fn valid(&self) -> bool {
         let valid = match self {
+            Self::StreamQuality(choice) => choice.estimate().is_some(),
+            Self::Layouts(list) => {
+                let mut keys = std::collections::HashSet::new();
+                list.len() <= 64
+                    && list.iter().all(|item| {
+                        !item.app.trim().is_empty()
+                            && item.app.len() <= 128
+                            && item.aspect.len() <= 32
+                            && !item
+                                .app
+                                .chars()
+                                .chain(item.aspect.chars())
+                                .any(char::is_control)
+                            && keys.insert((&item.app, &item.aspect))
+                            && !item.entries.is_empty()
+                            && item
+                                .entries
+                                .iter()
+                                .flat_map(|b| &b.targets)
+                                .all(|t| matches!(t, Target::Android(_) | Target::Touch { .. }))
+                            && Self::KeyMap(item.entries.clone()).valid()
+                    })
+            }
             Self::Preferences { volume, .. } => *volume <= 100,
             Self::Quality {
                 width,
@@ -218,4 +261,35 @@ impl Reply {
             Self::Conflict { .. } | Self::Missing => true,
         }
     }
+}
+
+#[test]
+fn controllerSettingsAreBounded() {
+    use crate::bindings::AndroidKey;
+    use crate::desktop::{Budget, Quality};
+    let layout = Layout {
+        app: "测试".into(),
+        aspect: "16:9".into(),
+        entries: vec![Binding {
+            source: Source::Key(4),
+            targets: vec![Target::Android(AndroidKey::Home)],
+        }],
+    };
+    let mut other = layout.clone();
+    other.aspect = "9:16".into();
+    assert!(Contents::Layouts(vec![layout.clone(), other]).valid());
+    assert!(!Contents::Layouts(vec![layout.clone(), layout]).valid());
+    assert!(
+        !Contents::StreamQuality(Quality {
+            fps: 90,
+            budget: Budget::Bitrate(19)
+        })
+        .valid()
+    );
+    assert!(
+        serde_json::from_str::<Contents>(
+            r#"{"streamQuality":{"fps":90,"budget":{"bitrate":20,"resolution":1080}}}"#
+        )
+        .is_err()
+    );
 }
