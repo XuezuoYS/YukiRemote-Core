@@ -11,17 +11,25 @@
 
 Windows x64 发布包应把运行库放在程序同一目录，用户无需自行安装 FFmpeg。硬件编解码仍需兼容的显卡驱动。只做终端或信令时关闭 `ffmpeg`。启用原生编解码的程序启动前必须备齐 DLL。
 
-开发者使用 FFmpeg 8 共享版 SDK，设置 `FFMPEG_DIR` 指向含 include、lib、bin 的目录。Windows 也可以把 [FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds/releases) 的 Win64 LGPL shared 8.1 压缩包放进 runtime，解压后保留原目录名。构建时不自动联网。
+开发时可用 FFmpeg 8 共享版 SDK，设置 `FFMPEG_DIR` 指向含 include、lib、bin 的目录。Windows 发行包固定使用 [2026-12-26 的 Win64 LGPL shared 8.1 构建](https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/tag/autobuild-2026-12-26-12-40)。上游 latest 会变，首次打包前把以下文件下载到 Core 的 runtime，按表中名称保存。构建过程不自动联网。
+
+| 本地文件 | 下载内容 |
+| --- | --- |
+| [sdk-20261226.zip](https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-12-26-12-40/ffmpeg-n8.1.4-49-gaa9f7a5289-win64-lgpl-shared-8.1.zip) | SDK，解压到 runtime 并保留顶层目录 |
+| [ffmpeg-20261226.tar.gz](https://codeload.github.com/FFmpeg/FFmpeg/tar.gz/aa9f7a5289e6f597d472ac07999080a699975ce7) | FFmpeg 源码 |
+| [recipes-20261226.tar.gz](https://codeload.github.com/FFmpeg-Builds/FFmpeg-Builds/tar.gz/a205323295fe2ab7b3b7c459c73cd5b025fdce48) | 上游构建脚本和补丁 |
+
+从 Core 根目录运行。输出目录需为新目录。
 
 ```powershell
-$env:FFMPEG_DIR = (Resolve-Path runtime/ffmpeg-n8.1-latest-win64-lgpl-shared-8.1).Path
+$env:FFMPEG_DIR = (Resolve-Path runtime/ffmpeg-n8.1.4-49-gaa9f7a5289-win64-lgpl-shared-8.1).Path
 python scripts/cargoBuild.py build --locked --features ffmpeg,streaming
 ./scripts/prepareMedia.ps1 -Destination dist/testing/media
 ```
 
-[打包脚本](../scripts/prepareMedia.ps1)只接受指定 SHA-256 的压缩包，将 avcodec-62、avutil-60、swresample-6 三个 DLL、许可证和校验清单放入新目录。上游同名资产会更新，发布时保存确切版本。升级时一起核对头文件、导入库、动态依赖、来源和许可，再更新脚本。自选 SDK 要单独核查依赖。
+[打包脚本](../scripts/prepareMedia.ps1)核对 SDK 摘要后提取三个 DLL 和 LGPLv3 文本。[分发脚本](../scripts/mediaDistribution.py)核对 DLL 和源码摘要，从 DLL 读取配置，补齐 GPLv3 全文、构建说明和校验清单，生成 FFmpeg-source.zip。Client 打包直接复用分发脚本。升级时一起核对源码、构建脚本、编译器、配置和实际 DLL，再更新摘要。
 
-公开分发前按 [FFmpeg 官方清单](https://ffmpeg.org/legal.html) 检查构建参数，禁用 GPL 和 nonfree，核对外部库、专利及目标地区要求。在下载页与应用中注明使用 FFmpeg，附齐对应许可文本、可获取的匹配源码、修改和构建说明，允许用户替换兼容动态库并调试修改。脚本只负责准备运行文件。
+公开分发前按 [FFmpeg 官方清单](https://ffmpeg.org/legal.html) 核对外部库、专利及目标地区要求。源码包的 DEPENDENCIES.tsv 列出上游构建脚本引用的仓库，也包含未启用的组件。还需按本次实际链接情况核对外部库的许可、声明和源码要求。源码包不包含所有外部库源码。允许用户替换兼容动态库并调试修改。
 
 ## 一次会话
 
