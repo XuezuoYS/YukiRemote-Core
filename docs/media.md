@@ -15,8 +15,8 @@ Windows x64 发布包应把运行库放在程序同一目录，用户无需自�
 
 ```powershell
 $env:FFMPEG_DIR = (Resolve-Path runtime/ffmpeg-n8.1-latest-win64-lgpl-shared-8.1).Path
-cargo build --locked --features ffmpeg,streaming
-./scripts/prepareMedia.ps1 -Destination dist/media
+python scripts/cargoBuild.py build --locked --features ffmpeg,streaming
+./scripts/prepareMedia.ps1 -Destination dist/testing/media
 ```
 
 [打包脚本](../scripts/prepareMedia.ps1)只接受指定 SHA-256 的压缩包，将 avcodec-62、avutil-60、swresample-6 三个 DLL、许可证和校验清单放入新目录。上游同名资产会更新，发布时保存确切版本。升级时一起核对头文件、导入库、动态依赖、来源和许可，再更新脚本。自选 SDK 要单独核查依赖。
