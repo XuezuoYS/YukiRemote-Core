@@ -1,7 +1,8 @@
 # Stage the audited Windows x64 shared runtime in a new directory beside the app.
 param(
     [Parameter(Mandatory)][string] $Destination,
-    [string] $Archive = "$PSScriptRoot/../runtime/sdk-20261226.zip"
+    [string] $Archive = "$PSScriptRoot/../runtime/sdk-20261226.zip",
+    [switch] $Sources
 )
 $ErrorActionPreference = 'Stop'
 $archives = @{
@@ -24,7 +25,9 @@ try {
         $name = if ($file -eq 'LICENSE.txt') { 'FFmpeg-LICENSE.txt' } else { $entry.Name }
         [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, (Join-Path $outDir $name))
     }
-    python "$PSScriptRoot/mediaDistribution.py" $outDir $outDir
+    $options = @()
+    if ($Sources) { $options += "--sources" }
+    python "$PSScriptRoot/mediaDistribution.py" $outDir @options
     if ($LASTEXITCODE -ne 0) { throw 'FFmpeg source or notice validation failed' }
 } finally {
     if ($zip) { $zip.Dispose() }

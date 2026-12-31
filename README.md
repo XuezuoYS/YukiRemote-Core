@@ -5,7 +5,7 @@
 - [核心模块与会话约定](docs/architecture.md) 划分模块职责，约定连接、输入和帧率行为。
 - [会话与信令](docs/signaling.md) 说明账号、认证、配对、会话生命周期及 Server 轻量接入。
 - [网络层接入约定](docs/network.md) 包含可运行的建连示例、信令流程、中继配置、输入保护与故障处理。
-- [媒体层接入与分发](docs/media.md) 说明硬件、帧格式、调度、反馈和安装包依赖。
+- [媒体层接入与分发](docs/media.md) 说明硬件、帧格式、调度、反馈和安装包依赖。Windows 使用的 [FFmpeg 对应源码](https://github.com/XuezuoYS/YukiRemote-Core/releases/tag/dependency-ffmpeg-n8.1.4-49-gaa9f7a5289-20261226) 由 Core [独立发布](docs/media.md#ffmpeg-源码发布)。
 - [输入控制](docs/input.md) 说明能力协商、键鼠、触控、安卓三键、手柄、自定义映射、拥塞保护和状态恢复。
 - [联合复测](docs/media.md#音视频与输入联合复测) 在同一条 WebRTC 连接上验证音视频和反向高频输入。
 

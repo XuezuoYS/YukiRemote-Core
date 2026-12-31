@@ -55,7 +55,7 @@ def evidence(binaries):
     return {name.decode() + ".crate" for name in names}
 
 
-def collect(directory):
+def collect(directory, sourceUrl):
     detected = evidence({
         "codec": (directory / "avcodec-62.dll").read_bytes(),
         "util": (directory / "avutil-60.dll").read_bytes(),
@@ -96,7 +96,7 @@ def collect(directory):
         "This FFmpeg build uses LAME (https://lame.sourceforge.io/).",
         "Portions of this software are copyright (c) 1996-2026 The FreeType Project "
         "(https://freetype.org). All rights reserved.",
-        "See FFmpeg-source.zip for sources, FFmpeg-Builds scripts and patches.",
+        f"Sources, FFmpeg-Builds scripts and patches: {sourceUrl}",
         "mediaSources.tsv lists native sources and evidence. codec, util and swr refer to "
         "avcodec, avutil and swresample. headers and recipe indicate build inputs only.",
         "Rust.tsv distinguishes source paths in avcodec from additional locked sources. "
@@ -106,4 +106,4 @@ def collect(directory):
         parts.extend(("\n".join(labels), text))
     files["mediaSources.tsv"] = sources.manifest.read_text().replace("\r\n", "\n").encode()
     files["Rust.tsv"] = ("\n".join(crates) + "\n").encode()
-    return files, ("\n\n".join(parts) + "\n").encode()
+    return files, ("\n".join(line.rstrip() for line in "\n\n".join(parts).splitlines()) + "\n").encode()

@@ -7,13 +7,20 @@ import tarfile
 import zipfile
 from tempfile import TemporaryDirectory
 
-import mediaNotices
-
 runtime = Path(__file__).resolve().parents[1] / "runtime"
 source = "aa9f7a5289e6f597d472ac07999080a699975ce7"
 recipes = "a205323295fe2ab7b3b7c459c73cd5b025fdce48"
 version = "n8.1.4-49-gaa9f7a5289-20261226"
 bundle = "FFmpeg-source.zip"
+tag = f"dependency-ffmpeg-{version}"
+sourceUrl = f"https://github.com/XuezuoYS/YukiRemote-Core/releases/download/{tag}/{bundle}"
+output = runtime.parent / "dist/dependencies" / tag
+licenseDir = runtime.parent / "licenses/ffmpeg"
+# Reviewed copies let Client package the runtime without the source cache.
+licenseHashes = {
+    "FFmpeg-GPLv3.txt": "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903",
+    "FFmpeg-THIRD-PARTY.txt": "b2c630cdc60875b7dccba6e623b9b3471123a5f96c65c3d28decadbf2f204e8c",
+}
 inputs = {
     "ffmpeg-20261226.tar.gz": "1a0e8576391ed5aa46b8071355d331c86e3b1236ba4dc462d6e443612c09ce9a",
     "recipes-20261226.tar.gz": "14fe0fd14362120e6d66b2189e5e6ff4fede579108b1ca29c83c6d21cf9d8a63",
@@ -50,7 +57,7 @@ def dependencyIndex():
     return ("\n".join(rows) + "\n").encode()
 
 
-def prepare(directory, output, verify):
+def runtimeNotices(directory):
     for name, digest in files.items():
         data = checked(directory / name, digest)
         if name.endswith(".dll"):
@@ -60,7 +67,9 @@ def prepare(directory, output, verify):
                 raise ValueError(name)
     readme = f"""YukiRemote uses FFmpeg {version} under LGPL v3.
 Copyright (c) 2000-2026 the FFmpeg developers. https://ffmpeg.org/
-Download {bundle} alongside the Windows packages. It contains:
+Corresponding source, build scripts and patches:
+{sourceUrl}
+The archive contains:
 ffmpeg-20261226.tar.gz: https://github.com/FFmpeg/FFmpeg/tree/{source}
 recipes-20261226.tar.gz: https://github.com/FFmpeg-Builds/FFmpeg-Builds/tree/{recipes}
 external/: native archives, Rust crates and runtime license texts.
@@ -79,52 +88,84 @@ Compiler: gcc 16.2.0 (crosstool-NG 1.29.0.36_fbb6372)
 Configure flags recorded in the distributed binary:
 {flags}
 """
-    contents = {name: checked(runtime / name, digest) for name, digest in inputs.items()}
-    with tarfile.open(runtime / "ffmpeg-20261226.tar.gz") as tree:
-        gpl = tree.extractfile(f"FFmpeg-{source}/COPYING.GPLv3").read()
-    external, licenses = mediaNotices.collect(directory)
-    contents.update(external)
-    notices = {
-        "FFmpeg-THIRD-PARTY.txt": licenses,
-        "FFmpeg-GPLv3.txt": gpl,
+    return {
+        **{name: checked(licenseDir / name, digest) for name, digest in licenseHashes.items()},
         "FFmpeg-README.txt": readme.encode(),
         "FFmpeg-SHA256.txt": "".join(f"{digest}  {name}\n" for name, digest in files.items()).encode(),
     }
+
+
+def sourceContents(directory, notices):
+    import mediaNotices
+
+    contents = {name: checked(runtime / name, digest) for name, digest in inputs.items()}
+    with tarfile.open(runtime / "ffmpeg-20261226.tar.gz") as tree:
+        gpl = tree.extractfile(f"FFmpeg-{source}/COPYING.GPLv3").read()
+    external, licenses = mediaNotices.collect(directory, sourceUrl)
+    for name, data in [("FFmpeg-GPLv3.txt", gpl), ("FFmpeg-THIRD-PARTY.txt", licenses)]:
+        if notices[name] != data:
+            raise ValueError(f"Review and update {licenseDir / name} before publishing")
+    contents.update(external)
     contents["DEPENDENCIES.tsv"] = dependencyIndex()
     contents.update(notices)
     contents["FFmpeg-LICENSE.txt"] = (directory / "FFmpeg-LICENSE.txt").read_bytes()
-    if verify:
-        for name, data in notices.items():
+    return contents
+
+
+def checksum(path):
+    with path.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    return f"{digest}  {bundle}\n".encode()
+
+
+def verifyArchive(path, contents):
+    with zipfile.ZipFile(path) as archive:
+        if sorted(archive.namelist()) != sorted(contents):
+            raise ValueError(bundle)
+        for name, data in contents.items():
+            if isinstance(data, Path):
+                with archive.open(name) as stream, data.open("rb") as original:
+                    if hashlib.file_digest(stream, "sha256").digest() != hashlib.file_digest(original, "sha256").digest():
+                        raise ValueError(name)
+            elif archive.read(name) != data:
+                raise ValueError(name)
+
+
+def prepare(directory, sources, verify):
+    notices = runtimeNotices(directory)
+    for name, data in notices.items():
+        if verify:
             if (directory / name).read_bytes() != data:
                 raise ValueError(name)
-        with zipfile.ZipFile(output / bundle) as archive:
-            if sorted(archive.namelist()) != sorted(contents):
-                raise ValueError(bundle)
-            for name, data in contents.items():
-                if isinstance(data, Path):
-                    with archive.open(name) as stream:
-                        digest = hashlib.file_digest(stream, "sha256").digest()
-                    with data.open("rb") as stream:
-                        if hashlib.file_digest(stream, "sha256").digest() != digest:
-                            raise ValueError(name)
-                elif archive.read(name) != data:
-                    raise ValueError(name)
-    else:
-        for name, data in notices.items():
+        else:
             (directory / name).write_bytes(data)
+    if not sources:
+        return
+
+    contents = sourceContents(directory, notices)
+    if verify:
+        verifyArchive(output / bundle, contents)
+        if (output / "SHA256SUMS").read_bytes() != checksum(output / bundle):
+            raise ValueError("SHA256SUMS")
+    else:
         output.mkdir(parents=True, exist_ok=True)
         with TemporaryDirectory(dir=output) as tmp:
             staged = Path(tmp) / bundle
             with zipfile.ZipFile(staged, "w") as archive:
                 for name, data in contents.items():
                     archive.writestr(zipfile.ZipInfo(name), data.read_bytes() if isinstance(data, Path) else data)
+            verifyArchive(staged, contents)
+            (Path(tmp) / "SHA256SUMS").write_bytes(checksum(staged))
             staged.replace(output / bundle)
+            (Path(tmp) / "SHA256SUMS").replace(output / "SHA256SUMS")
+    print(output)
+    print(sourceUrl)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("directory", type=Path)
-    parser.add_argument("output", type=Path)
+    parser.add_argument("--sources", action="store_true", help="Build or verify the Core source release")
     parser.add_argument("--verify", action="store_true")
     args = parser.parse_args()
-    prepare(args.directory, args.output, args.verify)
+    prepare(args.directory, args.sources, args.verify)

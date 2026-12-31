@@ -37,7 +37,7 @@
 | 额外构建输入及可选子模块 | pango 的 FriBidi、libiconv 的 gnulib、libjxl 的 Highway、libvorbis 的 libogg、FreeType 的 dlg、PCRE2 的 sljit、VMAF 的 pthread-win32 |
 | Rust | avcodec 中有 86 个可匹配版本的依赖路径。rav1e 和 librsvg 两份 Cargo.lock 合并后共 586 个注册表包，另 500 个只按锁文件收录 |
 
-例如 shaderc 的启用参数在三个 DLL 中都能找到，去掉参数后只在 SDK 的 avfilter 和 swscale 中找到明确的 shaderc 和 glslang 实现特征。这两个 DLL 不随客户端分发。FFmpeg-source.zip 内的 DEPENDENCIES.tsv 还包括其他平台、未启用和未分发的构建选项。
+例如 shaderc 的启用参数在三个 DLL 中都能找到，去掉参数后只在 SDK 的 avfilter 和 swscale 中找到明确的 shaderc 和 glslang 实现特征。这两个 DLL 不随客户端分发。[Core 独立发布的 FFmpeg-source.zip](https://github.com/XuezuoYS/YukiRemote-Core/releases/tag/dependency-ffmpeg-n8.1.4-49-gaa9f7a5289-20261226) 内的 DEPENDENCIES.tsv 还包括其他平台、未启用和未分发的构建选项。
 
 ## 交付与复核
 
