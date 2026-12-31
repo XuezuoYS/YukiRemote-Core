@@ -25,16 +25,24 @@ use crate::session::{Capability, SessionAccess};
 
 /// 每轮从已授权的能力中选择运维通道。旧端省略 SDP 扩展。
 #[derive(Clone, Copy, Default)]
-pub struct Services(u8);
+pub struct Services(u8, bool);
 const SERVICE_LABELS: [&str; 2] = ["yuki.files.v1", "yuki.terminal.v1"];
 impl Services {
     pub fn authorized(rights: &SessionAccess) -> Self {
         Self(
             u8::from(rights.allows(Capability::Files))
                 | (u8::from(rights.allows(Capability::Terminal)) << 1),
+            false,
         )
     }
+    pub fn withClipboard(mut self, rights: &SessionAccess) -> Self {
+        self.1 = rights.allows(Capability::Video) && rights.allows(Capability::Input);
+        self
+    }
     fn advertise(self, mut s: String) -> Result<String> {
+        if self.1 {
+            s.push_str("a=x-yuki-clipboard:1\r\n");
+        }
         if self.0 != 0 {
             s.push_str(&format!("a=x-yuki-services:1 {}\r\n", self.0));
         }
@@ -42,6 +50,7 @@ impl Services {
         Ok(s)
     }
     fn intersect(&mut self, s: &str) {
+        self.1 &= s.lines().filter(|l| *l == "a=x-yuki-clipboard:1").count() == 1;
         let mut flags = s
             .lines()
             .filter_map(|l| l.strip_prefix("a=x-yuki-services:1 "));
@@ -297,6 +306,9 @@ impl Connection {
         self.services[serviceIndex(cap)?]
             .as_ref()
             .ok_or(NetworkError::AccessDenied)
+    }
+    pub fn supportsClipboard(&self) -> bool {
+        self.peer.services.1
     }
     pub fn supports(&self, cap: Capability) -> bool {
         self.service(cap).is_ok()

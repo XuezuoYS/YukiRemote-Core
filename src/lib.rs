@@ -19,3 +19,6 @@ pub mod desktop;
 
 #[cfg(feature = "json")]
 pub mod operations;
+
+#[cfg(feature = "json")]
+pub mod clipboard;
